@@ -5,13 +5,16 @@
 #   docker compose up -d --build
 #
 # The machine must be reachable on ports 80 and 443 at DOMAIN; Caddy fetches and renews the
-# certificate by itself. Rooms are kept in the `rooms` volume and survive rebuilds.
+# certificate by itself. Rooms and the showcase are kept in the `rooms` volume and survive rebuilds.
+# FEED_MAX_MB and ADMIN_TOKEN can go in .env too (see the README).
 services:
   inkspire:
     build: ..
     restart: unless-stopped
     environment:
       ROOM_DAYS: ${ROOM_DAYS:-60}
+      FEED_MAX_MB: ${FEED_MAX_MB:-5000}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
     volumes:
       - rooms:/data
     expose:

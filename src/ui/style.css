@@ -493,3 +493,9 @@ input[type='range']::-moz-range-thumb { width: 14px; height: 20px; border: 0; bo
 /* words being typed, lying on the page: a pencilled box round them */
 .lettering { position: fixed; left: 0; top: 0; z-index: 3; transform-origin: 0 0; margin: 0; padding: 0; border: 0; background: none; resize: none; overflow: hidden;
   white-space: pre; caret-color: currentColor; outline: calc(1.5px * var(--u, 1)) dashed rgb(31 74 120 / 0.7); outline-offset: calc(6px * var(--u, 1)); }
+
+/* phones and tablets treat a swipe in from the screen's edge as "back": keep the sliders out of that strip */
+@media (pointer: coarse) {
+  .scrap { margin-left: 16px; }
+  .dock.right .scrap { margin-left: 0; margin-right: 16px; }
+}

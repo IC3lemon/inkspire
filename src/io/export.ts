@@ -6,6 +6,7 @@ import { mixdown } from '../audio/audio.ts';
 import { gpu, invalidate, settle, unmultiply } from '../studio.ts';
 import { busy, doc, playing, range } from '../state.ts';
 import { download, fileName } from './store.ts';
+import type { VideoCodec } from 'mediabunny';
 
 export type Format = 'mp4' | 'webm' | 'gif' | 'png';
 export interface ExportOptions { format: Format; scale: number; paper: boolean; picked: boolean }
@@ -14,7 +15,7 @@ class Stopped extends Error {}
 const breathe = () => new Promise((r) => setTimeout(r));
 
 /** yields each distinct picture once with how long it stays up, so held frames cost nothing */
-async function* frames(d: Doc, from: number, to: number, w: number, h: number, paper: boolean, alive: () => boolean) {
+async function* frames(d: Doc, from: number, to: number, w: number, h: number, paper: boolean, alive: () => boolean, progress: (done: number) => void) {
   const full = new OffscreenCanvas(d.w, d.h), fg = full.getContext('2d', { willReadFrequently: true })!;
   const out = new OffscreenCanvas(w, h), og = out.getContext('2d', { willReadFrequently: true, alpha: !paper })!;
   og.imageSmoothingQuality = 'high';
@@ -46,7 +47,7 @@ async function* frames(d: Doc, from: number, to: number, w: number, h: number, p
       og.setTransform(1, 0, 0, 1, 0, 0);
     }
     yield { canvas: out, ctx: og, frame: f - from, count: n };
-    busy.value = { ...busy.peek()!, done: (f + n - from) / (to - from + 1) };
+    progress((f + n - from) / (to - from + 1));
     f += n;
     await breathe();
   }
@@ -61,7 +62,7 @@ export async function exportFilm(o: ExportOptions): Promise<void> {
   const w = even(d.w), h = even(d.h), name = fileName(d);
   let live = true;
   busy.value = { text: 'Exporting', done: 0, cancel: () => { live = false; } };
-  const film = () => frames(d, from, to, w, h, o.paper, () => live);
+  const film = () => frames(d, from, to, w, h, o.paper, () => live, (done) => { busy.value = { ...busy.peek()!, done }; });
   try {
     if (o.format === 'gif') {
       const { GIFEncoder, quantize, applyPalette } = await import('gifenc');
@@ -84,7 +85,7 @@ export async function exportFilm(o: ExportOptions): Promise<void> {
         for (let k = 0; k < count; k++) files.push({ name: `${name}_${String(frame + k + 1).padStart(4, '0')}.png`, data });
       }
       download(zip(files), `${name}.zip`);
-    } else await video(o.format, film, { d, n, w, h, from, name });
+    } else download(await video(o.format, film, { d, n, w, h, from }), `${name}.${o.format}`);
   } catch (e) {
     if (!(e instanceof Stopped)) throw e;
   } finally {
@@ -93,14 +94,26 @@ export async function exportFilm(o: ExportOptions): Promise<void> {
   }
 }
 
-async function video(format: 'mp4' | 'webm', film: () => ReturnType<typeof frames>, o: { d: Doc; n: number; w: number; h: number; from: number; name: string }): Promise<void> {
+const CODECS: Record<'mp4' | 'webm', VideoCodec[]> = { mp4: ['avc', 'hevc', 'av1'], webm: ['vp9', 'av1', 'vp8'] };
+interface VideoOptions {
+  d: Doc; n: number; w: number; h: number; from: number;
+  codec?: VideoCodec;
+  /** bits per second; very high quality if not given */
+  bitrate?: number;
+  /** handed the first picture, as it goes into the video */
+  first?: (c: OffscreenCanvas) => Promise<void>;
+  /** the pictures this many times over; the sound plays once */
+  repeat?: number;
+}
+
+async function video(format: 'mp4' | 'webm', film: () => ReturnType<typeof frames>, o: VideoOptions): Promise<Blob> {
   const mb = await import('mediabunny');
   const { d, n, w, h } = o;
-  const vc = await mb.getFirstEncodableVideoCodec(format === 'mp4' ? ['avc', 'hevc', 'av1'] : ['vp9', 'av1', 'vp8'], { width: w, height: h });
+  const vc = o.codec ?? (await mb.getFirstEncodableVideoCodec(CODECS[format], { width: w, height: h }));
   if (!vc) throw new Error(`This browser can't encode ${format.toUpperCase()} video at ${w}×${h}. Try GIF or PNG.`);
   const output = new mb.Output({ format: format === 'mp4' ? new mb.Mp4OutputFormat() : new mb.WebMOutputFormat(), target: new mb.BufferTarget() });
   const stage = new OffscreenCanvas(w, h), g = stage.getContext('2d', { alpha: false })!;
-  const src = new mb.CanvasSource(stage, { codec: vc, quality: mb.QUALITY_VERY_HIGH });
+  const src = new mb.CanvasSource(stage, { codec: vc, quality: o.bitrate ? new mb.Quality({ bitrate: o.bitrate }) : mb.QUALITY_VERY_HIGH });
   output.addVideoTrack(src, { frameRate: d.fps });
 
   const shifted = { ...d, audio: d.audio.map((a) => ({ ...a, start: a.start - o.from / d.fps })).filter((a) => a.start + a.dur > 0) };
@@ -117,17 +130,61 @@ async function video(format: 'mp4' | 'webm', film: () => ReturnType<typeof frame
   if (track && sound) await track.add(sound);
   g.fillStyle = '#fff';
   try {
-    for await (const { canvas, frame, count } of film()) {
-      g.fillRect(0, 0, w, h);
-      g.drawImage(canvas, 0, 0);
-      for (let k = 0; k < count; k++) await src.add((frame + k) / d.fps, 1 / d.fps);
+    for (let r = 0; r < (o.repeat ?? 1); r++) {
+      for await (const { canvas, frame, count } of film()) {
+        g.fillRect(0, 0, w, h);
+        g.drawImage(canvas, 0, 0);
+        if (frame === 0 && r === 0) await o.first?.(stage);
+        for (let k = 0; k < count; k++) await src.add((r * n + frame + k) / d.fps, 1 / d.fps);
+      }
     }
   } catch (e) {
     await output.cancel();
     throw e;
   }
   await output.finalize();
-  download(new Blob([output.target.buffer!], { type: `video/${format}` }), `${o.name}.${format}`);
+  return new Blob([output.target.buffer!], { type: `video/${format}` });
+}
+
+export interface Clip { video: Blob; poster: Blob; w: number; h: number; duration: number; sound: boolean }
+
+/** the film as a short clip to show other people: no longer than `seconds`, no bigger than `side` on its longest
+ * edge, MP4 where this browser can make one (it plays everywhere) and WebM where it can't, with its first
+ * picture as a cover. Null if it was stopped. */
+export async function clip(o: { seconds: number; side: number; picked: boolean; alive: () => boolean; progress: (done: number) => void }): Promise<Clip | null> {
+  settle();
+  playing.value = false;
+  const d = doc.peek(), r = o.picked ? range.peek() : null;
+  const from = r?.from ?? 0, to = Math.min(r?.to ?? Infinity, docLength(d) - 1, from + Math.round(o.seconds * d.fps) - 1), n = to - from + 1;
+  const scale = Math.min(1, o.side / Math.max(d.w, d.h)), even = (v: number) => Math.max(2, Math.round((v * scale) / 2) * 2);
+  // a very short film (a single drawing, say) goes round until it's a second long: browsers won't show a
+  // video of a frame or two
+  const repeat = Math.max(1, Math.ceil(d.fps / n)), w = even(d.w), h = even(d.h), duration = (n * repeat) / d.fps;
+  const mb = await import('mediabunny');
+  const can = async (format: 'mp4' | 'webm', codecs: VideoCodec[]) => {
+    const codec = await mb.getFirstEncodableVideoCodec(codecs, { width: w, height: h });
+    return codec ? { format, codec } : null;
+  };
+  const how = (await can('mp4', ['avc'])) ?? (await can('webm', ['vp9', 'vp8', 'av1'])) ?? (await can('mp4', ['av1', 'hevc']));
+  if (!how) throw new Error("This browser can't make video, so it can't post. Try another browser.");
+  // drawings are mostly still paper, so this is plenty, and twenty seconds stays well under the 15 MB a post can be
+  const bitrate = Math.min(3_000_000, Math.max(800_000, (w * h * d.fps) / 4));
+  let poster: Blob | null = null;
+  const first = async (c: OffscreenCanvas) => {
+    poster = await c.convertToBlob({ type: 'image/webp', quality: 0.82 });
+    // Safari makes PNGs when asked for WebP, which can be big
+    if (poster.type !== 'image/webp') poster = await c.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
+  };
+  try {
+    const film = () => frames(d, from, to, w, h, true, o.alive, o.progress);
+    const v = await video(how.format, film, { d, n, w, h, from, codec: how.codec, bitrate, first, repeat });
+    return poster && { video: v, poster, w, h, duration, sound: d.audio.some((a) => !a.muted) };
+  } catch (e) {
+    if (e instanceof Stopped) return null;
+    throw e;
+  } finally {
+    invalidate();
+  }
 }
 
 /** PNGs are already compressed, so a plain "stored" archive is all that's needed */

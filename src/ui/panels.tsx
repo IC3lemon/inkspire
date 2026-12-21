@@ -1,15 +1,18 @@
 // Film, export, together, settings.
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { COMMANDS, keyLabel, saveCopy } from '../commands.ts';
 import { docLength } from '../core/doc.ts';
 import { exportFilm, type Format } from '../io/export.ts';
 import { download, fileName } from '../io/store.ts';
-import { leaveRoom, link, online, people, probe, rename, room, startRoom } from '../net/room.ts';
+import { leaveRoom, link, me, nameOf, online, people, probe, room, startRoom, unread } from '../net/room.ts';
+import { mic, talking, toggleMic, VOICE_READY } from '../net/voice.ts';
+import { NameBox, Waves } from './room.tsx';
 import { commit, doc, frame, panel, prefs, range, restore, say, setPref, SETTINGS, stock, tweaks } from '../state.ts';
 import { resizePage, settle, snapshot } from '../studio.ts';
 import { fit } from '../view.ts';
 import { Act, Check, cx, pct, Pop, Reset, Seg, Slider, Text } from './bits.tsx';
 import { Wheel } from './colour.tsx';
+import { posting, PostForm } from './feed.tsx';
 import { FpsSeg } from './timeline.tsx';
 
 export const SIZES: readonly (readonly [string, number, number])[] = [
@@ -57,6 +60,9 @@ export function FilmPop() {
 export function ExportPop() {
   const [format, setFormat] = useState<Format>('mp4'), [scale, setScale] = useState(1), [paper, setPaper] = useState(true), [picked, setPicked] = useState(false);
   const d = doc.value, r = range.value, n = picked && r ? r.to - r.from + 1 : docLength(d), even = (v: number) => Math.round((v * scale) / 2) * 2;
+  // posting to the showcase takes the slip over; it opens on export again unless a post is on its way
+  const [post, setPost] = useState(false), open = panel.value === 'export';
+  useEffect(() => { if (!open && !posting.peek()) setPost(false); }, [open]);
   const go = () => {
     panel.value = null;
     exportFilm({ format, scale, paper: paper || format === 'mp4' || format === 'webm', picked: picked && !!r })
@@ -68,6 +74,7 @@ export function ExportPop() {
   };
   return (
     <Pop id="export" side="below" title="Export" w={300}>
+      {post ? <PostForm picked={picked && !!r} back={() => setPost(false)} /> : <>
       <Seg label="Format" v={format} set={(f) => { setFormat(f); if (f === 'gif' && scale === 1) setScale(0.5); if (f !== 'gif' && scale === 0.5) setScale(1); }}
         opts={[['mp4', 'MP4'], ['webm', 'WebM'], ['gif', 'GIF'], ['png', 'PNGs']]} />
       <Seg label="Size" v={scale} set={setScale} opts={[[0.25, '¼'], [0.5, '½'], [1, 'Full'], [2, '2×']]} />
@@ -79,7 +86,9 @@ export function ExportPop() {
       <div class="menu">
         <button type="button" class="btn word" onClick={still}>This frame as PNG</button>
         <Act id="save" cls="word">Film file (.ink)</Act>
+        <button type="button" class="btn word" onClick={() => setPost(true)}>Post to the showcase</button>
       </div>
+      </>}
     </Pop>
   );
 }
@@ -98,7 +107,7 @@ export function TogetherPop() {
       {!r && o && <>
         <h2>Draw together</h2>
         <p>Open this film as a room. Anyone with the link can draw in it with you, live.</p>
-        <label class="slider pick"><span>Your name</span><Text label="Your name" v={prefs.value.name} max={30} set={(name) => setPref({ name })} /></label>
+        <label class="slider pick"><span>Your name</span><NameBox /></label>
         <button type="button" class="big" onClick={startRoom}>Open a room</button>
       </>}
       {r && <>
@@ -106,13 +115,18 @@ export function TogetherPop() {
         <div class="linkrow"><input class="text" readOnly value={link()} aria-label="Room link" onFocus={(e) => e.currentTarget.select()} />
           <button type="button" class="btn word on" onClick={() => void (navigator.clipboard?.writeText(link()) ?? Promise.reject(new Error('no clipboard'))).then(() => say('Link copied'), () => say('Select the link to copy it'))}>Copy</button></div>
         <ul class="people">
-          <li><i style={{ background: 'var(--ink)' }} /><Text label="Your name" v={prefs.value.name || 'You'} max={30} set={(n) => n !== 'You' && rename(n)} /><span class="fine">you</span></li>
+          <li style={{ '--c': 'var(--ink)' }}><i style={{ background: 'var(--ink)' }} /><NameBox /><Waves on={talking.value.has(me.value)} /><span class="fine">{mic.value === 'on' ? 'you, mic open' : 'you'}</span></li>
           {people.value.map((p) => (
-            <li key={p.id}><i style={{ background: p.colour }} /><button type="button" class="link" onClick={() => { if (p.frame >= 0) frame.value = p.frame; }}>{p.name || 'Someone'}</button><span class="fine">{p.frame >= 0 ? `frame ${p.frame + 1}` : ''}</span></li>
+            <li key={p.id} style={{ '--c': p.colour }}><i style={{ background: p.colour }} /><button type="button" class="link" onClick={() => { if (p.frame >= 0) frame.value = p.frame; }}>{nameOf(p)}</button>
+              <Waves on={talking.value.has(p.id)} /><span class="fine">{[p.mic && 'mic', p.frame >= 0 && `frame ${p.frame + 1}`].filter(Boolean).join(' · ')}</span></li>
           ))}
         </ul>
         {!people.value.length && <p class="fine">Nobody else yet. Send them the link.</p>}
-        <footer><button type="button" class="link" onClick={leaveRoom}>Leave (you keep a copy)</button></footer>
+        <footer class="menu">
+          {VOICE_READY && <button type="button" class={cx('btn word', mic.value === 'on' && 'on')} disabled={r.state !== 'live' && mic.value === 'off'} onClick={() => void toggleMic()}>{mic.value === 'on' ? 'Close mic' : mic.value === 'asking' ? 'Mic…' : 'Talk'}</button>}
+          <button type="button" class="btn word" disabled={r.state !== 'live'} onClick={() => { panel.value = 'chat'; }}>Notes{unread.value ? ` (${unread.value})` : ''}</button>
+          <button type="button" class="link" style={{ marginLeft: 'auto' }} onClick={leaveRoom}>Leave (you keep a copy)</button>
+        </footer>
       </>}
     </Pop>
   );

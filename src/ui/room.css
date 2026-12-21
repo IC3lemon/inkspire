@@ -1,0 +1,65 @@
+/* ── drawing together: the room's corner of the desk, under the buttons on the right */
+.chrome > .roomside, .roomside { position: fixed; right: 10px; z-index: 6; display: flex; flex-direction: column; align-items: flex-end; gap: 7px;
+  width: min(290px, calc(100vw - 84px)); pointer-events: none; }
+.roombtns, .askname { pointer-events: auto; }
+.roombtns { display: flex; gap: 0; margin-right: -4px; }
+.roombtns .btn { --pad: 7px; }
+.unread { position: absolute; top: calc(50% - 12px); right: 2px; width: 6px; height: 6px; border-radius: 52% 48% 45% 55%; background: var(--red); animation: come 0.4s ease; }
+.meter { display: inline-flex; align-items: flex-end; gap: 2px; height: 12px; margin: 0 0 3px 1px; }
+.meter i { width: 2px; height: 5px; border-radius: 1px; background: currentColor; opacity: 0.22; rotate: 9deg; transition: opacity 0.12s ease, background 0.12s ease; }
+.meter i:nth-child(2) { height: 8px; }
+.meter i:nth-child(3) { height: 11px; }
+.meter i.lit { opacity: 1; background: var(--red); }
+
+/* slips the room hands you: who came, who went, a note. They drift in, stay a while and go */
+.roomnotes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 7px; max-width: 100%; }
+.rnote, .talkers p, .askname { --ink: #1c222b; --soft: #4f5866; --red: #b8341e; color: var(--ink); background: var(--paper); outline: 1px solid var(--line-c); box-shadow: var(--low); color-scheme: light; }
+.rnote { max-width: 100%; padding: 4px 11px 6px; font-size: 15px; line-height: 1.3; color: var(--soft); overflow-wrap: anywhere;
+  animation: rnote-in 0.45s cubic-bezier(0.2, 0.7, 0.2, 1); transition: opacity 0.65s ease, translate 0.65s ease; }
+.rnote.l { rotate: -0.7deg; }
+.rnote.r { rotate: 0.5deg; }
+.rnote b { color: var(--c, var(--ink)); }
+.rnote.chat { color: var(--ink); font-size: 16px; padding: 5px 12px 7px; }
+.rnote.chat b { margin-right: 3px; }
+.rnote.going { opacity: 0; translate: 0 -7px; }
+@keyframes rnote-in { from { opacity: 0; translate: 0 -7px; } }
+
+/* whoever is talking right now */
+.talkers { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
+.talkers p { display: flex; align-items: center; gap: 6px; padding: 2px 8px 3px 9px; font-size: 15px; color: var(--c); rotate: 0.4deg; animation: rnote-in 0.3s ease; }
+.talkers i { width: 8px; height: 8px; border-radius: 52% 48% 45% 55%; background: var(--c); }
+.waves { width: 14px; height: 14px; flex: none; fill: none; stroke: var(--c, currentColor); stroke-width: 1.4; stroke-linecap: round; opacity: 0; transition: opacity 0.3s ease; }
+.waves.on { opacity: 1; }
+.waves.on path { animation: waves 0.9s ease-in-out infinite; }
+@keyframes waves { 50% { opacity: 0.35; } }
+
+/* someone who came by a link: what should the others call them */
+.askname { display: grid; gap: 1px; width: 220px; padding: 6px 12px 9px; rotate: -0.5deg; animation: rnote-in 0.45s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.askname span { font-size: 14px; color: var(--soft); }
+.askname .text { height: 28px; }
+
+/* the notes, opened: what's been said, and a line to write on */
+.chatlog { list-style: none; margin: 0; padding: 0 4px 0 0; max-height: min(250px, 36vh); overflow: auto; display: flex; flex-direction: column; gap: 6px;
+  overscroll-behavior: contain; scrollbar-width: thin; user-select: text; -webkit-user-select: text; }
+.chatlog li { font-size: 15px; line-height: 1.3; overflow-wrap: anywhere; }
+.chatlog b { margin-right: 2px; }
+.chatrow { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.chatrow .text { flex: 1; }
+
+/* in the Together slip */
+.people .waves { margin-left: -4px; }
+.people .link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+.together .menu { display: flex; gap: 4px; }
+
+/* other people's hands on the paper: a dot where the pen is, and their name beside it */
+.overlay .hand { transition: transform 0.09s linear, opacity 0.45s ease; }
+.overlay .hand.away { opacity: 0.4; }
+.overlay .hand.still { opacity: 0; transition: transform 0.09s linear, opacity 1.3s ease 0.1s; }
+.overlay .hand .tip { fill: var(--c); stroke: #fdfbf4; stroke-width: 1.5; }
+.overlay .hand .halo { fill: none; stroke: var(--c); stroke-width: 1.3; opacity: 0.5; animation: come 0.25s ease; }
+.overlay .hand .nametag { fill: var(--c); stroke: #fdfbf4; stroke-width: 3.4px; stroke-linejoin: round; }
+.overlay .hand .waves { stroke-width: 1.6; }
+
+/* the toast goes the way it came */
+.toast.going { animation: toast-out 0.45s ease forwards; pointer-events: none; }
+@keyframes toast-out { to { opacity: 0; translate: -50% 6px; } }

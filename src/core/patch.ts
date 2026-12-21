@@ -7,8 +7,9 @@ type PlainLayer = Omit<Layer, 'track'>;
 
 export interface ListPatch<T> {
   del: string[];
-  /** insert-or-replace `item` right after `after` (null = first) */
-  put: { after: string | null; item: T }[];
+  /** insert-or-replace `item` right after `after` (null = first). `edit`: it was already there, so this
+   *  changes or moves it; if someone has taken it away meanwhile, it stays away */
+  put: { after: string | null; item: T; edit?: 1 }[];
 }
 
 export interface Patch {
@@ -16,8 +17,9 @@ export interface Patch {
   layers?: ListPatch<PlainLayer>;
   tracks?: Record<string, ListPatch<Block>>;
   audio?: ListPatch<AudioClip>;
-  /** tile edits: untouched pixels are marked, so neighbours' strokes survive */
-  cels?: { id: string; gone?: true; tiles: [number, Uint8Array][] }[];
+  /** tile edits: untouched pixels are marked, so neighbours' strokes survive. `edit`: the drawing was
+   *  already there; if someone has taken it away meanwhile, this doesn't bring it back */
+  cels?: { id: string; gone?: true; edit?: 1; tiles: [number, Uint8Array][] }[];
 }
 
 /** pixel-level tile work, done by the engine */
@@ -44,10 +46,10 @@ function listDiff<T extends { id: string }>(a: readonly T[], b: readonly T[], sa
     const old = ai.get(item.id);
     if (old !== undefined && kept[k] === item.id) {
       k++;
-      if (!same(a[old], item)) put.push({ after, item });
+      if (!same(a[old], item)) put.push({ after, item, edit: 1 });
     } else {
       moved.add(item.id);
-      put.push({ after, item });
+      put.push(old === undefined ? { after, item } : { after, item, edit: 1 });
     }
   });
   return del.length || put.length ? { del, put } : undefined;
@@ -56,8 +58,10 @@ function listDiff<T extends { id: string }>(a: readonly T[], b: readonly T[], sa
 function listApply<T extends { id: string }>(a: readonly T[], p: ListPatch<T>, join?: (old: T | undefined, item: T) => T): T[] {
   const del = new Set(p.del);
   const out = a.filter((x) => !del.has(x.id));
-  for (const { after, item } of p.put) {
+  for (const { after, item, edit } of p.put) {
     const at = out.findIndex((x) => x.id === item.id);
+    // a change to something someone else has since removed: their removal wins
+    if (at < 0 && edit) continue;
     const old = at >= 0 ? out.splice(at, 1)[0] : undefined;
     let to = after === null ? 0 : out.findIndex((x) => x.id === after) + 1;
     if (after !== null && to === 0) to = at >= 0 ? at : out.length; // its neighbour is gone: stay put
@@ -77,7 +81,7 @@ export function diff(a: Doc, b: Doc, ops: TileOps): Patch {
   if (props.length) p.props = Object.fromEntries(props.map((k) => [k, b[k]]));
   if (a.layers !== b.layers) {
     const l = listDiff(a.layers, b.layers, samePlain);
-    if (l) p.layers = { del: l.del, put: l.put.map((x) => ({ after: x.after, item: plain(x.item) })) };
+    if (l) p.layers = { del: l.del, put: l.put.map((x) => ({ ...x, item: plain(x.item) })) };
     for (const lb of b.layers) {
       const la = a.layers.find((l) => l.id === lb.id);
       const t = listDiff(la?.track ?? [], lb.track, sameBlock);
@@ -98,7 +102,8 @@ export function diff(a: Doc, b: Doc, ops: TileOps): Patch {
         const old = ca?.tiles.get(i) ?? null;
         if (old !== t) tiles.push([i, ops.diff(old, t)]);
       }
-      if (tiles.length || !ca) cels.push({ id, tiles });
+      if (!ca) cels.push({ id, tiles });
+      else if (tiles.length) cels.push({ id, edit: 1, tiles });
     }
     if (cels.length) p.cels = cels;
   }
@@ -115,6 +120,7 @@ export function step(cur: Doc, from: Doc, to: Doc, ops: TileOps): Patch {
     if (!c.gone || !was || !cur.cels.has(c.id) || cur.cels.get(c.id) === was) continue;
     keep.add(c.id);
     delete c.gone;
+    c.edit = 1;
     c.tiles = [...was.tiles].map(([i, t]) => [i, ops.diff(t, null)]);
   }
   // a sheet or layer that has since been drawn on by someone else stays on the timesheet
@@ -149,6 +155,7 @@ export function apply(d: Doc, p: Patch, ops: TileOps): Doc {
         cels.delete(c.id);
         continue;
       }
+      if (c.edit && !cels.has(c.id)) continue;
       const tiles = new Map(cels.get(c.id)?.tiles);
       for (const [i, t] of c.tiles) {
         const m = ops.merge(tiles.get(i) ?? null, t);

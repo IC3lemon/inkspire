@@ -1,10 +1,11 @@
-// The whole backend: hands out the built app and keeps rooms in order. `npm start`.
+// The whole backend: hands out the built app, keeps rooms in order and holds the showcase. `npm start`.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { Feed, serveFeed } from './feed.ts';
 import { Rooms } from './rooms.ts';
 
 const PORT = Number(process.env.PORT ?? 3000);
@@ -12,6 +13,12 @@ const DIST = fileURLToPath(new URL('../dist', import.meta.url));
 const ROOMS = process.env.ROOMS_DIR ?? fileURLToPath(new URL('../rooms', import.meta.url));
 /** rooms untouched for this long are deleted; 0 keeps them forever */
 const DAYS = Number(process.env.ROOM_DAYS ?? 60);
+/** the showcase: posted films, kept next to the rooms unless told otherwise */
+const FEED = process.env.FEED_DIR ?? join(ROOMS, 'feed');
+
+const feed = new Feed(FEED, { maxBytes: Number(process.env.FEED_MAX_MB ?? 5000) * 1024 * 1024, admin: process.env.ADMIN_TOKEN ?? '' });
+await feed.load();
+setInterval(() => feed.sweep(), 600_000).unref();
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.wasm': 'application/wasm',
@@ -20,12 +27,13 @@ const TYPES: Record<string, string> = {
 const files = new Map<string, { body: Buffer; zipped: Buffer | null; type: string }>();
 
 async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const path = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname);
+  const url = new URL(req.url ?? '/', 'http://x'), path = decodeURIComponent(url.pathname);
   if (path === '/api/hello') {
     res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'no-store' });
     res.end('{"app":"inkspire"}');
     return;
   }
+  if (await serveFeed(feed, req, res, path, url.searchParams)) return;
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405).end(); return; }
   const full = normalize(join(DIST, path.endsWith('/') ? `${path}index.html` : path));
   if (!full.startsWith(DIST + sep)) { res.writeHead(403).end(); return; }
@@ -92,5 +100,5 @@ setInterval(() => {
 void rooms.sweep(DAYS);
 setInterval(() => void rooms.sweep(DAYS), 86_400_000).unref();
 
-for (const s of ['SIGINT', 'SIGTERM'] as const) process.on(s, () => { void rooms.flush().finally(() => process.exit(0)); });
+for (const s of ['SIGINT', 'SIGTERM'] as const) process.on(s, () => { void Promise.all([rooms.flush(), feed.flush()]).finally(() => process.exit(0)); });
 http.listen(PORT, () => console.log(`inkspire is on http://localhost:${PORT}`));

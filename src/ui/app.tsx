@@ -19,6 +19,7 @@ import { Home } from './home.tsx';
 import { Notices, Overlay } from './overlay.tsx';
 import { Welcome } from './welcome.tsx';
 import { ExportPop, FilmPop, SettingsPop, TogetherPop } from './panels.tsx';
+import { Showcase, ShowcaseButton } from './feed.tsx';
 import { Timeline } from './timeline.tsx';
 import { ViewDial } from './viewdial.tsx';
 import { TextBox } from './textbox.tsx';
@@ -132,7 +133,7 @@ export function App() {
       <Overlay />
       <TextBox />
       {broken && <div class="broken slip" role="alert"><h1>inkspire can't start here</h1><p>{state}</p></div>}
-      <div ref={chrome} class={cx('chrome', (state !== 'ready' || !shown) && 'wait', shown && entering && 'enter', panel.value === 'home' && 'away')} onMouseDown={keepFocus}>
+      <div ref={chrome} class={cx('chrome', (state !== 'ready' || !shown) && 'wait', shown && entering && 'enter', (panel.value === 'home' || panel.value === 'showcase') && 'away')} onMouseDown={keepFocus}>
         {state === 'ready' && !zen.value && <>
           <SheetName />
           <FilmPop />
@@ -167,11 +168,12 @@ function TopRight() {
   const n = people.value.length;
   return (
     <div class="top right">
+      <ShowcaseButton />
       <Btn tip="Effects over the whole film" pop="scene" on={doc.value.fx.some((f) => f.on)}>Effects</Btn>
       <Btn tip="Draw together" pop="together" on={!!room.value} onClick={() => { if (panel.peek() !== 'together' && !room.peek()) void probe(); toggle('together'); }}>Together{room.value && ` ${n + 1}`}</Btn>
       <Btn tip="Settings and keys" k="?" pop="settings">Settings</Btn>
       <Btn tip="Make a video, GIF or pictures" k="Ctrl+E" pop="export" cls="export">Export</Btn>
-      <ScenePop /><TogetherPop /><SettingsPop /><ExportPop />
+      <ScenePop /><TogetherPop /><SettingsPop /><ExportPop /><Showcase />
     </div>
   );
 }

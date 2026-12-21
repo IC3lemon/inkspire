@@ -3,10 +3,11 @@
 import { frameMatrix, refit } from './core/camera.ts';
 import { effect, signal } from '@preact/signals';
 import {
-  blockAt, celAt, docLength, editTiles, hashOf, hexToRgb, NO_TILES, setCel, setTrack, uid,
+  blockAt, celAt, docLength, editTiles, hashOf, hexToRgb, NO_TILES, setCel, uid,
   type Block, type Cel, type Doc, type Layer, type Tile, type Tiles,
 } from './core/doc.ts';
 import { isMoving } from './core/fx.ts';
+import { land, onto } from './core/land.ts';
 import { Compositor, type Float, type FrameSpec } from './gpu/compositor.ts';
 import { BLEND, Engine, FROM_REF, SELECT, type Box, type StrokeStyle } from './paint/engine.ts';
 import wasmUrl from './paint/engine.wasm?url';
@@ -41,7 +42,7 @@ export async function open(el: HTMLCanvasElement): Promise<void> {
     invalidate();
   });
   effect(() => {
-    void [view.value, prefs.value.guides, prefs.value.theme, hasSelection.value, panel.value === 'home', through.value, tool.value === 'camera'];
+    void [view.value, prefs.value.guides, prefs.value.theme, hasSelection.value, panel.value === 'home' || panel.value === 'showcase', through.value, tool.value === 'camera'];
     repaint();
   });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', repaint);
@@ -241,7 +242,7 @@ function render(now: number): void {
   const o = lens();
   gpu.present({ inv: inverse(r), scale: v.zoom * r, cam: o && frameMatrix(o, d), cs: o?.s }, {
     dpr: r, hour: clockHour(), night, wind: [wind.t, wind.s], rough: now < settled, edge: margins(d), paper: paperTone(d), under: Math.min(4, layer.peek().track.filter((b) => b.cel).length - 1),
-    roll: over, rollNew: turn?.back ?? false, bare: panel.peek() === 'home', ants, guides: prefs.peek().guides, time: (now / 600) % 1,
+    roll: over, rollNew: turn?.back ?? false, bare: panel.peek() === 'home' || panel.peek() === 'showcase', ants, guides: prefs.peek().guides, time: (now / 600) % 1,
   });
   stats.frames++;
   stats.ms += (performance.now() - t0 - stats.ms) * 0.1;
@@ -264,7 +265,7 @@ const dirty: number[] = [];
 /** puts the current drawing on the desk, making a new sheet if this spot on the timesheet is blank */
 export function begin(): boolean {
   settle();
-  if (live) return false;
+  if (live || across) return false;
   const d = doc.peek(), l = layer.peek();
   if (l.locked) { say(`${l.name} is locked`); return false; }
   if (!l.visible) { say(`${l.name} is hidden`); return false; }
@@ -298,30 +299,23 @@ export function finish(): void {
   const s = live, edits = engine.commit();
   live = null;
   invalidate();
-  if (!edits.size) {
-    gpu.endLive(s.cel, s.fresh ? null : s.tiles);
+  // engine.loaded now says exactly what the engine holds (the drawing as loaded, plus this), and so does
+  // the texture. Both must stay true whatever the film has done meanwhile: a drawing the engine
+  // remembers but the film no longer has would come back under the next stroke, anywhere
+  gpu.endLive(s.cel, edits.size || !s.fresh ? engine.loaded : null);
+  if (!edits.size) return;
+  // in company the drawing may have changed under the pen: drawn on, taken back, or taken away
+  const got = land(doc.peek(), { layer: s.layer.id, block: s.block.id, cel: s.cel, fresh: s.fresh, tiles: s.tiles }, edits, engine);
+  if (!got) {
+    say('That page was taken away while you were drawing on it', 3600);
     return;
   }
-  let d = doc.peek();
-  // someone else may have drawn on this very sheet in the meantime
-  const now = d.cels.get(s.cel)?.tiles;
-  if (now && now !== s.tiles)
-    for (const [i, t] of edits) {
-      const theirs = now.get(i) ?? null, mine = s.tiles.get(i) ?? null;
-      if (theirs !== mine) edits.set(i, engine.merge(theirs, engine.diff(mine, t)));
-    }
-  if (s.fresh) {
-    const l = d.layers.find((x) => x.id === s.layer.id);
-    if (!l) return drop();
-    d = setTrack(d, l.id, l.track.map((b) => (b.id === s.block.id ? { ...b, cel: s.cel } : b)));
+  if (got.same) {
+    // nothing else touched it: the film and the engine share the very same tiles, so the next load is free
+    engine.loaded = got.doc.cels.get(got.cel)!.tiles;
+    gpu.endLive(got.cel, engine.loaded);
   }
-  gpu.endLive(s.cel, engine.loaded);
-  d = editTiles(d, s.cel, edits);
-  if (!now || now === s.tiles) {
-    engine.loaded = d.cels.get(s.cel)!.tiles;
-    gpu.endLive(s.cel, engine.loaded);
-  }
-  commit(d);
+  commit(got.doc);
 }
 
 /** walks away from the session without a trace */
@@ -393,6 +387,7 @@ export function selectPath(pts: number[], op: number): void {
 }
 export function selectWand(x: number, y: number, op: number): void {
   settle();
+  if (live || across) return;
   const f = fill.peek(), cel = celAt(doc.peek(), layer.peek(), frame.peek());
   engine.load(cel?.tiles ?? NO_TILES);
   reference(f.all);
@@ -488,28 +483,41 @@ export function unsettle(): void {
 export function floatingCorners(): Pt[] | null { return float ? [...float.corners] : null; }
 
 /** the same move, applied to every picked drawing on the timesheet */
+let across = false;
 export async function settleAcross(cels: readonly string[]): Promise<void> {
   if (!float?.box) return settle();
   const f = float, here = live?.cel, inv = f.gpu.inv, useSel = hasSelection.peek();
   const rest = cels.filter((c) => c !== here);
   settle();
-  let d = doc.peek();
+  const from = doc.peek(), moved: [string, Tiles, Map<number, Tile | null>][] = [];
   let n = 0;
-  for (const id of rest) {
-    const cel = d.cels.get(id);
-    if (!cel?.tiles.size) continue;
-    engine.load(cel.tiles);
-    engine.lift(f.box!, useSel, true);
-    engine.place(f.w, f.h, inv, [0, 0, d.w - 1, d.h - 1], f.sharp);
-    engine.resolve(() => {});
-    const edits = engine.commit();
-    if (edits.size) d = editTiles(d, id, edits);
-    if (++n % 4 === 0) {
-      busy.value = { text: 'Moving drawings', done: n / rest.length };
-      await new Promise(requestAnimationFrame);
+  // nothing else may use the engine until this is done
+  across = true;
+  try {
+    for (const id of rest) {
+      const cel = from.cels.get(id);
+      if (!cel?.tiles.size) continue;
+      engine.load(cel.tiles);
+      engine.lift(f.box!, useSel, true);
+      engine.place(f.w, f.h, inv, [0, 0, from.w - 1, from.h - 1], f.sharp);
+      engine.resolve(() => {});
+      const edits = engine.commit();
+      if (edits.size) moved.push([id, cel.tiles, edits]);
+      if (++n % 4 === 0) {
+        busy.value = { text: 'Moving drawings', done: n / rest.length };
+        await new Promise(requestAnimationFrame);
+      }
     }
+  } finally {
+    across = false;
+    busy.value = null;
   }
-  busy.value = null;
+  // the film may have moved on while this ran (in company it often has): put the moves onto it as it is now
+  let d = doc.peek();
+  for (const [id, was, edits] of moved) {
+    const now = d.cels.get(id)?.tiles;
+    if (now) d = editTiles(d, id, onto(now, was, edits, engine));
+  }
   commit(d);
 }
 

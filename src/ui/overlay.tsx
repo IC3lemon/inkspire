@@ -1,8 +1,10 @@
 // Things drawn over the paper that aren't paint.
-import { useEffect } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { activeBrush, brushParams, busy, doc, frame, layer, length, panel, prefs, setPref, toast, tool } from '../state.ts';
 import { cornersOf, keyAt, keyed, keysOf, toPageFrom } from '../core/camera.ts';
-import { people } from '../net/room.ts';
+import { nameOf, people } from '../net/room.ts';
+import { talking } from '../net/voice.ts';
+import { RoomSide } from './room.tsx';
 import { floatBox } from '../studio.ts';
 import { bigBrush, dragCamCorner, dragCamSpin, dragHandle, dragSpin, dropper, hover, sizing, trail } from '../tools.ts';
 import { pageScale, toScreen, view } from '../view.ts';
@@ -10,25 +12,38 @@ import { pageScale, toScreen, view } from '../view.ts';
 const touch = matchMedia('(pointer: coarse)');
 
 export function Overlay() {
-  const v = view.value;
   return (
     <svg class="overlay" aria-hidden="true">
       <Camera />
       <Trail />
       <Box />
       <Ring />
-      {people.value.filter((p) => p.x !== null).map((p) => {
-        const [x, y] = toScreen(p.x!, p.y, v);
-        return (
-          <g key={p.id} transform={`translate(${x} ${y})`} opacity={p.frame === frame.value ? 1 : 0.35}>
-            <path d="M0 0l4.5 13 2.6-5.600L13 4.500z" style={{ fill: p.colour, stroke: '#fff', strokeWidth: '1.2', strokeLinejoin: 'round' }} />
-            <text x="14" y="18" class="nametag" fill={p.colour}>{p.name || 'Someone'}</text>
-          </g>
-        );
-      })}
+      <Hands />
     </svg>
   );
 }
+
+/** where everyone else's pen is: a dot in their colour with their name beside it, a ring round it while
+ *  it's on the paper. Fainter when they're on another drawing; it fades once they've kept still a while */
+function Hands() {
+  const v = view.value, f = frame.value, t = talking.value;
+  return (
+    <>
+      {people.value.filter((p) => p.x !== null).map((p) => {
+        const [x, y] = toScreen(p.x!, p.y, v);
+        return (
+          <g key={p.id} class={cx('hand', p.frame !== f && 'away', p.still && 'still')} style={{ transform: `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`, '--c': p.colour }}>
+            {p.down && <circle r="9" class="halo" />}
+            <circle r={p.down ? 3.6 : 4.4} class="tip" />
+            <text x="11" y="5" class="nametag">{nameOf(p)}</text>
+            {t.has(p.id) && <g transform="translate(-21 -7)"><path d="M3 4.5q2.2 2.5 0 5M6.4 2.6q4 4.4 0 8.8M9.8 1q5.6 6 0 12" class="waves on" transform="scale(-1 1) translate(-14 0)" /></g>}
+          </g>
+        );
+      })}
+    </>
+  );
+}
+const cx = (...c: (string | false)[]): string => c.filter(Boolean).join(' ');
 
 /** the camera's frame on this frame, where it goes through the film, and the page it leaves out */
 function Camera() {
@@ -136,6 +151,18 @@ function NextHint() {
   return <p class="toast hint once">{touch.matches ? <>Now tap New for the next page, then play.</> : <>Now <kbd>W</kbd> for a clean sheet, <kbd>Space</kbd> to play them.</>}</p>;
 }
 
+/** a word from the app; it goes the way it came rather than just vanishing */
+function Toast() {
+  const t = toast.value, [last, keep] = useState(t);
+  useEffect(() => {
+    if (t) return keep(t);
+    const k = setTimeout(() => keep(null), 450);
+    return () => clearTimeout(k);
+  }, [t]);
+  const shown = t ?? last;
+  return shown ? <div class={cx('toast', !t && 'going')} role="status" key={shown.id}>{shown.text}</div> : null;
+}
+
 export function Notices() {
   const t = toast.value, b = busy.value, d = dropper.value;
   return (
@@ -147,7 +174,8 @@ export function Notices() {
           {b.cancel && <button type="button" class="btn word" onClick={b.cancel}>Cancel</button>}
         </div>
       )}
-      {t && !b && <div class="toast" role="status" key={t.id}>{t.text}</div>}
+      {!b && <Toast />}
+      {panel.value !== 'home' && panel.value !== 'showcase' && <RoomSide />}
       {prefs.value.hint && prefs.value.welcomed && !t && !b && !panel.value && doc.value.cels.size === 1 && layer.value.track.length === 1 && tool.value === 'brush' && <NextHint />}
     </>
   );

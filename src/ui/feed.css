@@ -1,0 +1,92 @@
+/* The showcase (feed.tsx): films people have posted, one under another on the desk. Each is a sheet torn
+   from a pad, with the peg holes at the top and the film stuck on; what's written under it is pencil. */
+
+.feed {
+  position: fixed; inset: 0; z-index: 22; visibility: visible; overflow: hidden auto; overscroll-behavior: contain; outline: 0;
+  padding: 22px 16px calc(64px + env(safe-area-inset-bottom)); touch-action: pan-y;
+  scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--soft) 35%, transparent) transparent;
+  animation: feed-in 0.32s ease-out both;
+}
+.feed.going { animation: feed-out 0.22s ease-in both; pointer-events: none; }
+@keyframes feed-in { from { opacity: 0; } }
+@keyframes feed-out { to { opacity: 0; } }
+
+.feed .column { --tallest: min(64vh, 600px); max-width: 540px; margin: 0 auto; display: grid; gap: 22px; }
+.feed header { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 10px; }
+.feed h1 { flex: 1; font-size: 34px; }
+.feed header .seg { margin: 0 4px 0 0; }
+.feed .note { display: grid; justify-items: center; gap: 10px; padding: 40px 12px; text-align: center; line-height: 1.4; }
+.feed .note .menu { margin: 0; }
+.feed ul { display: grid; gap: 44px; padding-top: 6px; }
+.feed .end { min-height: 48px; display: grid; place-items: center; }
+
+/* ── a post */
+.post {
+  --ink: #1c222b; --soft: #4f5866; --red: #b8341e; --blue: #22538a; color: var(--ink); color-scheme: light;
+  position: relative; display: grid; gap: 3px; padding: 30px 18px 30px; rotate: -0.5deg;
+  animation: post-in 0.5s cubic-bezier(0.2, 0.7, 0.2, 1) both; transition: opacity 0.4s ease, translate 0.4s ease;
+}
+.post:nth-child(even) { rotate: 0.55deg; }
+.post:nth-child(3n) { rotate: -0.2deg; }
+.post.leaving { opacity: 0; translate: 0 -10px; }
+@keyframes post-in { from { opacity: 0; translate: 0 12px; } }
+/* the paper, a layer of its own: its shadow is drawn once, not again with every frame of the film */
+.post > .paper { position: absolute; inset: 0; z-index: -1; filter: drop-shadow(0 0 0.5px var(--line-c)) drop-shadow(var(--lift)); pointer-events: none; }
+.post > .paper::before {
+  content: ''; position: absolute; inset: 0; background: var(--paper);
+  mask: linear-gradient(#000 0 0) top / 100% calc(100% - 8px) no-repeat, var(--torn) bottom / 260px 9px repeat-x;
+}
+/* peg holes, showing the desk through them */
+.post > .paper::after {
+  content: ''; position: absolute; left: 50%; top: 10px; width: 9px; height: 9px; translate: -50%; border-radius: 50%;
+  background: var(--desk); box-shadow: inset 0.5px 1px 1.5px var(--line-c), 52px 1px 0 -1.5px var(--desk), -52px 1px 0 -1.5px var(--desk), 48px 1px 0 -1.5px var(--desk), -48px 1px 0 -1.5px var(--desk);
+}
+
+.post .film { position: relative; justify-self: center; max-width: 100%; background: var(--paper); outline: 1px solid rgb(38 48 45 / 0.45); }
+.post video { display: block; width: 100%; height: 100%; object-fit: contain; }
+.post .held {
+  position: absolute; right: 8px; bottom: 8px; padding: 1px 9px 2px; font-size: 14px; pointer-events: none;
+  background: var(--paper); outline: 1px solid var(--line-c); box-shadow: var(--low); rotate: -1.5deg; animation: come 0.2s ease;
+}
+.post h2 { margin-top: 12px; font-size: 21px; line-height: 1.2; overflow-wrap: anywhere; }
+.post .by { color: var(--soft); font-size: 14px; overflow-wrap: anywhere; }
+.post footer { display: flex; align-items: center; flex-wrap: wrap; margin: 4px -8px -8px; }
+.post footer .gap { flex: 1; }
+.post .vote { gap: 5px; --pad: 9px; }
+.post .vote span { font-variant-numeric: tabular-nums; }
+.post .vote.on { color: var(--red); }
+.post .quiet { color: var(--soft); --pad: 7px; }
+.post .quiet:hover, .post .quiet.on { color: var(--ink); }
+.post .ask { animation: come 0.18s ease; }
+.post .ask > span { padding: 0 8px; color: var(--soft); }
+.post .ask .end { margin-left: auto; }
+
+/* ── posting, on the export slip */
+.posting { display: flex; flex-direction: column; gap: 6px; }
+.posting h2 { margin-bottom: 2px; }
+.posting .said { color: var(--red); line-height: 1.35; }
+.posting .big:disabled { opacity: 0.45; }
+.posting .big:disabled::after { inset: 0 8%; }
+.posting .text::placeholder { color: var(--soft); opacity: 0.6; }
+.posting footer { margin-top: 4px; }
+.posting .menu { margin-top: 2px; }
+/* a pencil line drawn as far as it's got */
+.pencilbar { position: relative; height: 8px; margin: 12px 0 8px; }
+.pencilbar::before, .pencilbar i { position: absolute; inset: 0; mask: var(--line) center / 100% 100% no-repeat; }
+.pencilbar::before { content: ''; background: var(--soft); opacity: 0.28; }
+.pencilbar i { display: block; background: var(--red); clip-path: inset(0 calc(100% - var(--done, 0%)) 0 0); transition: clip-path 0.25s linear; }
+
+/* the way in, along the top */
+.btn.showcase .glyph { display: none; }
+
+@media (max-width: 560px) {
+  .btn.showcase { --pad: 5px; }
+  .btn.showcase .long { display: none; }
+  .btn.showcase .glyph { display: inline; font-size: 20px; }
+  .feed { padding: 12px 8px calc(64px + env(safe-area-inset-bottom)); }
+  .feed h1 { font-size: 28px; }
+  .feed .column { --tallest: 60vh; gap: 16px; }
+  .feed ul { gap: 34px; }
+  .post { padding: 26px 10px 28px; }
+  .post h2 { font-size: 19px; }
+}
