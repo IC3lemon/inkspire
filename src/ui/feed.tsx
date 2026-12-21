@@ -1,13 +1,14 @@
-// The showcase: films people have posted, laid one under another on the desk. Each plays, without
-// sound, only while it's in view. A like or a dislike from each browser; no accounts, so whoever posted
+// The showcase: films, drawings and comics people have posted, laid one under another on the desk. A
+// film plays, without sound, only while it's in view; a comic's pages are turned sideways. A like or a dislike from each browser; no accounts, so whoever posted
 // something keeps the key to take it down in this browser.
-import { signal } from '@preact/signals';
+import { effect, signal } from '@preact/signals';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { muted } from '../commands.ts';
-import { docLength, uid } from '../core/doc.ts';
+import { docLength, kindOf, uid } from '../core/doc.ts';
 import { pack } from '../core/pack.ts';
-import { clip } from '../io/export.ts';
-import { doc, panel, prefs, range, say, setPref } from '../state.ts';
+import { clip, picture } from '../io/export.ts';
+import { invalidate } from '../studio.ts';
+import { doc, frame, panel, prefs, range, say, setPref } from '../state.ts';
 import { Btn, cx, Glyph, Seg } from './bits.tsx';
 import './feed.css';
 
@@ -28,7 +29,11 @@ async function look(): Promise<boolean> {
   return reach.peek()!;
 }
 
-interface Shown { id: string; title: string; author: string; created: number; w: number; h: number; duration: number; sound: boolean; up: number; down: number; mine: 1 | -1 | 0 }
+interface Shown {
+  id: string; title: string; author: string; created: number; w: number; h: number; duration: number; sound: boolean; up: number; down: number; mine: 1 | -1 | 0;
+  /** from a server older than drawings and comics, neither is there */
+  kind?: 'film' | 'drawing' | 'comic'; pages?: number;
+}
 type Sort = 'new' | 'top';
 
 const stored = <T,>(key: string, start: T): T => {
@@ -83,12 +88,48 @@ const ago = (t: number): string => {
 
 const LONGEST = 20;
 const SIDE = 720;
+/** a drawing's or comic page's longest side, as posted: room to look closely, small enough to send */
+const PICTURE_SIDE = 1600;
+const PAGES = 24;
 const MB = 1024 * 1024;
+
+/** a drawing, or a comic's pages, as pictures to post. Null if it was stopped */
+async function pictures(alive: () => boolean, progress: (done: number) => void): Promise<{ w: number; h: number; pages: Uint8Array<ArrayBuffer>[] } | null> {
+  const d = doc.peek(), comic = kindOf(d) === 'comic', n = comic ? Math.min(docLength(d), PAGES) : 1, first = comic ? 0 : frame.peek();
+  const scale = Math.min(1, PICTURE_SIDE / Math.max(d.w, d.h)), pages: Uint8Array<ArrayBuffer>[] = [];
+  // Safari makes PNGs when asked for WebP, which can be big: there, every page goes as JPEG
+  const probe = new OffscreenCanvas(1, 1);
+  probe.getContext('2d');
+  const type = (await probe.convertToBlob({ type: 'image/webp' })).type === 'image/webp' ? 'image/webp' : 'image/jpeg';
+  try {
+    for (let i = 0; i < n; i++) {
+      if (!alive()) return null;
+      const c = picture(d, first + i, scale, true);
+      let b = await c.convertToBlob({ type, quality: type === 'image/webp' ? 0.88 : 0.9 });
+      if (b.size > 3.8 * MB) b = await c.convertToBlob({ type, quality: 0.72 });
+      pages.push(new Uint8Array(await b.arrayBuffer()));
+      progress((i + 1) / n);
+      await new Promise((r) => setTimeout(r));
+    }
+  } finally {
+    invalidate();
+  }
+  return { w: Math.round(d.w * scale), h: Math.round(d.h * scale), pages };
+}
 type Posting =
   | { stage: 'drawing' | 'sending'; done: number; cancel: () => void }
   | { stage: 'done'; id: string }
   | { stage: 'failed'; why: string };
 export const posting = signal<Posting | null>(null);
+// what was said about the last post is about that piece: opening another one clears it
+let postedFrom = doc.peek().id;
+effect(() => {
+  const id = doc.value.id;
+  if (id === postedFrom) return;
+  postedFrom = id;
+  const p = posting.peek();
+  if (p && (p.stage === 'done' || p.stage === 'failed')) posting.value = null;
+});
 
 let runs = 0;
 /** draws the film out as a short video and sends it to the showcase */
@@ -100,13 +141,23 @@ async function postFilm(title: string, author: string, picked: boolean): Promise
   const cancel = () => { live = false; xhr?.abort(); set(null); runs++; };
   set({ stage: 'drawing', done: 0, cancel });
   try {
-    const c = await clip({ seconds: LONGEST, side: SIDE, picked, alive: () => live, progress: (done) => set({ stage: 'drawing', done, cancel }) });
-    if (!c || !live) return;
-    if (c.video.size > 15 * MB) throw new Error(`That came out at ${Math.round(c.video.size / MB)} MB, more than the 15 a post can be. Try fewer frames.`);
-    const body = pack({
-      title, author, w: c.w, h: c.h, duration: c.duration, sound: c.sound,
-      video: new Uint8Array(await c.video.arrayBuffer()), poster: new Uint8Array(await c.poster.arrayBuffer()),
-    });
+    const k = kindOf(doc.peek()), progress = (done: number) => set({ stage: 'drawing', done, cancel });
+    let body: Uint8Array<ArrayBuffer>;
+    if (k === 'film') {
+      const c = await clip({ seconds: LONGEST, side: SIDE, picked, alive: () => live, progress });
+      if (!c || !live) return;
+      if (c.video.size > 15 * MB) throw new Error(`That came out at ${Math.round(c.video.size / MB)} MB, more than the 15 a post can be. Try fewer frames.`);
+      body = pack({
+        title, author, w: c.w, h: c.h, duration: c.duration, sound: c.sound,
+        video: new Uint8Array(await c.video.arrayBuffer()), poster: new Uint8Array(await c.poster.arrayBuffer()),
+      });
+    } else {
+      const p = await pictures(() => live, progress);
+      if (!p || !live) return;
+      const size = p.pages.reduce((n, b) => n + b.length, 0);
+      if (size > 15 * MB) throw new Error(`That came out at ${Math.round(size / MB)} MB, more than the 15 a post can be. Try fewer pages.`);
+      body = pack({ kind: k, title, author, w: p.w, h: p.h, pages: p.pages });
+    }
     if (!live) return;
     set({ stage: 'sending', done: 0, cancel });
     const made = await new Promise<{ id: string; key: string } | null>((ok, no) => {
@@ -148,8 +199,12 @@ export function PostForm({ picked, back }: { picked: boolean; back: () => void }
   const d = doc.value, r = range.value, p = posting.value, o = reach.value;
   const [title, setTitle] = useState(d.name), [name, setName] = useState(prefs.value.name);
   useEffect(() => { if (!reach.peek()) void look(); }, []);
-  const n = picked && r ? r.to - r.from + 1 : docLength(d), secs = n / d.fps, cut = secs > LONGEST + 0.01;
-  const scale = Math.min(1, SIDE / Math.max(d.w, d.h)), even = (v: number) => Math.max(2, Math.round((v * scale) / 2) * 2);
+  const n = picked && r ? r.to - r.from + 1 : docLength(d), secs = n / d.fps, cut = secs > LONGEST + 0.01, k = kindOf(d);
+  const scale = Math.min(1, (k === 'film' ? SIDE : PICTURE_SIDE) / Math.max(d.w, d.h)), even = (v: number) => Math.max(2, Math.round((v * scale) / 2) * 2);
+  const about = k === 'film'
+    ? `${even(d.w)} × ${even(d.h)}, ${Math.min(secs, LONGEST).toFixed(1)} s${cut ? `, the first ${LONGEST}` : ''}${picked && r ? ', the picked frames' : ''}`
+    : k === 'comic' ? `${Math.round(d.w * scale)} × ${Math.round(d.h * scale)}, ${Math.min(n, PAGES)} ${n === 1 ? 'page' : 'pages'}${n > PAGES ? `, the first ${PAGES}` : ''}`
+    : `${Math.round(d.w * scale)} × ${Math.round(d.h * scale)}${n > 1 ? `, page ${frame.value + 1}` : ''}`;
   const go = () => {
     const a = name.trim();
     if (a !== prefs.peek().name) setPref({ name: a.slice(0, 30) });
@@ -183,9 +238,9 @@ export function PostForm({ picked, back }: { picked: boolean; back: () => void }
     </> : <>
       <label class="slider pick"><span>Title</span><input class="text" type="text" value={title} maxLength={80} spellcheck={false} autocomplete="off" aria-label="Title" onInput={(e) => setTitle(e.currentTarget.value)} onKeyDown={enter} /></label>
       <label class="slider pick"><span>Your name</span><input class="text" type="text" value={name} maxLength={30} spellcheck={false} autocomplete="nickname" aria-label="Your name" placeholder="Someone" onInput={(e) => setName(e.currentTarget.value)} onKeyDown={enter} /></label>
-      <p class="fine">{even(d.w)} × {even(d.h)}, {Math.min(secs, LONGEST).toFixed(1)} s{cut ? `, the first ${LONGEST}` : ''}{picked && r ? ', the picked frames' : ''}</p>
+      <p class="fine">{about}</p>
       {p?.stage === 'failed' && <p class="said">{p.why}</p>}
-      <p class="fine">It will be public: anyone can watch it, like it or not. You can take it down from the showcase.</p>
+      <p class="fine">It will be public: anyone can {k === 'film' ? 'watch' : 'see'} it, like it or not. You can take it down from the showcase.</p>
       <button type="button" class="big" disabled={o !== true} onClick={go}>{o === null ? 'Finding the showcase…' : 'Post'}</button>
     </>}
     <footer><button type="button" class="link" onClick={() => { if (p?.stage === 'failed') posting.value = null; back(); }}>Back to export</button></footer>
@@ -239,12 +294,40 @@ function watch(v: HTMLVideoElement): () => void {
   return () => { for (const o of w) o.unobserve(v); };
 }
 
+/** a drawing, or a comic's pages side by side, turned with a swipe, the arrows or the dots */
+function Pages({ p }: { p: Shown }) {
+  const n = Math.max(1, p.pages ?? 1), [at, setAt] = useState(0), strip = useRef<HTMLDivElement>(null);
+  const turn = (i: number) => {
+    const el = strip.current;
+    if (el) el.scrollTo({ left: Math.max(0, Math.min(n - 1, i)) * el.clientWidth, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  };
+  return <>
+    <div ref={strip} class="pagestrip" tabIndex={n > 1 ? 0 : undefined} aria-label={n > 1 ? `${p.title}, ${n} pages` : undefined}
+      onScroll={(e) => { const el = e.currentTarget; setAt(Math.round(el.scrollLeft / Math.max(1, el.clientWidth))); }}
+      onKeyDown={(e) => { if (e.key === 'ArrowRight') { e.preventDefault(); turn(at + 1); } else if (e.key === 'ArrowLeft') { e.preventDefault(); turn(at - 1); } }}>
+      {Array.from({ length: n }, (_, i) => (
+        <img key={i} src={api(`feed/${p.id}/page/${i + 1}`)} alt={n > 1 ? `${p.title}, page ${i + 1}` : p.title} loading="lazy" decoding="async" draggable={false} />
+      ))}
+    </div>
+    {n > 1 && <>
+      {at > 0 && <button type="button" class="turn back" aria-label="Page before" onClick={() => turn(at - 1)}>‹</button>}
+      {at < n - 1 && <button type="button" class="turn on" aria-label="Next page" onClick={() => turn(at + 1)}>›</button>}
+      <span class="pageno" aria-hidden="true">{at + 1} / {n}</span>
+      <span class="dots" role="group" aria-label="Pages">
+        {Array.from({ length: n }, (_, i) => <button type="button" key={i} class={cx(i === at && 'on')} aria-label={`Page ${i + 1}`} aria-current={i === at} onClick={() => turn(i)} />)}
+      </span>
+    </>}
+  </>;
+}
+
 function Post({ p: start, gone }: { p: Shown; gone: (id: string) => void }) {
   const [p, setP] = useState(start), [ask, setAsk] = useState<'report' | 'remove' | null>(null), [leaving, setLeaving] = useState(false);
-  const [paused, setPaused] = useState(false);
+  const [paused, setPaused] = useState(false), still = !!p.kind && p.kind !== 'film';
   const video = useRef<HTMLVideoElement>(null), ownKey = keys.value[p.id];
   useEffect(() => {
-    const v = video.current!, stop = watch(v);
+    const v = video.current;
+    if (!v) return;
+    const stop = watch(v);
     return () => { stop(); v.pause(); v.removeAttribute('src'); v.load(); };
   }, []);
   const leave = (said: string) => { setLeaving(true); say(said); setTimeout(() => gone(p.id), 420); };
@@ -282,13 +365,15 @@ function Post({ p: start, gone }: { p: Shown; gone: (id: string) => void }) {
   return (
     <li class={cx('post', leaving && 'leaving')}>
       <i class="paper" aria-hidden="true" />
-      <div class="film" style={{ aspectRatio: `${p.w} / ${p.h}`, width: `min(100%, calc(var(--tallest) * ${ratio.toFixed(4)}))` }}>
-        <video ref={video} muted={!(loud.value && p.sound)} loop playsInline preload="none" disablePictureInPicture data-src={api(`feed/${p.id}/video`)} data-poster={api(`feed/${p.id}/poster`)}
-          aria-label={p.title} onClick={toggle} />
-        {paused && <span class="held" aria-hidden="true">paused</span>}
+      <div class={cx('film', still && 'still')} style={{ aspectRatio: `${p.w} / ${p.h}`, width: `min(100%, calc(var(--tallest) * ${ratio.toFixed(4)}))` }}>
+        {still ? <Pages p={p} /> : <>
+          <video ref={video} muted={!(loud.value && p.sound)} loop playsInline preload="none" disablePictureInPicture data-src={api(`feed/${p.id}/video`)} data-poster={api(`feed/${p.id}/poster`)}
+            aria-label={p.title} onClick={toggle} />
+          {paused && <span class="held" aria-hidden="true">paused</span>}
+        </>}
       </div>
       <h2>{p.title}</h2>
-      <p class="by">{p.author || 'Someone'}<span> · </span>{ago(p.created)}</p>
+      <p class="by">{p.author || 'Someone'}<span> · </span>{p.kind === 'comic' ? `a comic, ${p.pages} ${p.pages === 1 ? 'page' : 'pages'} · ` : p.kind === 'drawing' ? 'a drawing · ' : ''}{ago(p.created)}</p>
       {ask === 'report' ? (
         <footer class="ask">
           <span>Report it as</span>
@@ -321,7 +406,7 @@ function Post({ p: start, gone }: { p: Shown; gone: (id: string) => void }) {
 
 /** along the top of the desk; on a phone there's only room for its mark */
 export function ShowcaseButton() {
-  return <Btn tip="Showcase: films people have posted" pop="showcase" cls="showcase"><span class="long">Showcase</span><Glyph n="eye" /></Btn>;
+  return <Btn tip="Showcase: films, drawings and comics people have posted" pop="showcase" cls="showcase"><span class="long">Showcase</span><Glyph n="eye" /></Btn>;
 }
 
 /** the showcase: a full page over the desk */
@@ -423,7 +508,7 @@ function Feed({ open }: { open: boolean }) {
         {o === null && <p class="fine note">Looking for the showcase…</p>}
         {o === false && <div class="note">
           <p>The showcase lives on the inkspire server, and this copy is running without one.</p>
-          <p class="fine">Where inkspire runs with <code>npm start</code>, films posted from Export show up here.</p>
+          <p class="fine">Where inkspire runs with <code>npm start</code>, what's posted from Export shows up here.</p>
           <div class="menu"><button type="button" class="btn word" onClick={() => void look()}>Check again</button></div>
         </div>}
         {o && state === 'failed' && !list.length && <div class="note">

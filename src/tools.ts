@@ -6,7 +6,7 @@ import { SELECT } from './paint/engine.ts';
 import { guessShape, MousePressure, tiltOf, Towline, type Sample } from './paint/pen.ts';
 import {
   abandon, begin, bucket, colourAt, duplicatePixels, engine, fillPath, finish, floatBox, floating, floatingCorners, invalidate, pickUp, reshape,
-  selectedAt, selectPath, selectWand, settle, strokeStyle, tickers, wire, canvas, liveSpot, type Pt,
+  borrowed, selectedAt, selectPath, selectWand, settle, strokeStyle, tickers, wire, canvas, liveSpot, type Pt,
 } from './studio.ts';
 import {
   activeBrush, brushParams, commit, doc, frame, hasSelection, layerId, panel, playing, prefs, redo, rememberColour, say, selectKind, shape, shapeFill, tool,
@@ -16,6 +16,7 @@ import { pan, pageScale, pivot, toPage, toScreen, turnBy, turnTo, view } from '.
 import { cornersOf, frameAt, keyed, type Shot } from './core/camera.ts';
 import { uid } from './core/doc.ts';
 import { placeText, startText, typing } from './lettering.ts';
+import { clipToPanel } from './comic.ts';
 
 interface Drag {
   move(e: PointerEvent): void;
@@ -51,6 +52,7 @@ export const busyHand = (): boolean => !!drag;
 
 function strokeDrag(e0: PointerEvent): Drag | null {
   if (!begin()) return null;
+  clipToPanel(...toPage(e0.clientX, e0.clientY));
   const style = strokeStyle(), p0 = prefs.peek(), mouse = e0.pointerType === 'pen' ? null : new MousePressure();
   const pts: Sample[] = [];
   let stillSince = performance.now(), still: [number, number] = [e0.clientX, e0.clientY];
@@ -65,7 +67,8 @@ function strokeDrag(e0: PointerEvent): Drag | null {
   }
 
   engine.begin(style);
-  wire.begin?.(style, here.layer, here.block);
+  // the others see the stroke as it's drawn; where it's kept inside a panel, they see it kept once it lands
+  wire.begin?.(borrowed() ? { ...style, useSel: hasSelection.peek() } : style, here.layer, here.block);
   const tow = new Towline(p0.steady, (s) => {
     engine.point(s.x, s.y, s.p, s.tilt, s.azimuth);
     wire.point?.(s.x, s.y, s.p, s.tilt, s.azimuth);
@@ -191,6 +194,7 @@ function shapeDrag(e0: PointerEvent): Drag | null {
   const kind = shape.peek();
   if (kind === 'free') return pathDrag(e0, 'fill');
   if (!begin()) return null;
+  clipToPanel(...toPage(e0.clientX, e0.clientY));
   const style = strokeStyle(), [x0, y0] = toPage(e0.clientX, e0.clientY), solid = shapeFill.peek();
   if (kind === 'line') return lineDrag({ x: x0, y: y0 }, style, undefined, 'shiftKey');
   const draw = (e: PointerEvent) => {

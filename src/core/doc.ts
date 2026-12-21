@@ -50,6 +50,9 @@ export interface Layer {
   readonly alphaLock: boolean;
   readonly fx: readonly Fx[];
   readonly track: readonly Block[];
+  /** 'panels': a comic's panel borders and gutters, laid over the drawing (core/panels.ts).
+   *  'words': a comic's lettering, above the panels, so balloons can cross a border */
+  readonly role?: 'panels' | 'words';
 }
 
 export interface AudioClip {
@@ -71,8 +74,31 @@ export interface Paper {
   readonly grain: number;
 }
 
+/** what it is: a film plays, a drawing is one page, a comic is pages of panels */
+export type Kind = 'film' | 'drawing' | 'comic';
+export const KINDS: readonly Kind[] = ['film', 'drawing', 'comic'];
+
+/** how a comic's panels look, the same on every page */
+export interface PanelStyle {
+  /** page px between panels */
+  readonly gutter: number;
+  /** page px of paper round the outside */
+  readonly margin: number;
+  /** page px of the line round each panel */
+  readonly border: number;
+  /** page px of rounding at the corners */
+  readonly round: number;
+  readonly ink: string;
+  /** the colour between panels */
+  readonly paper: string;
+  /** which layout each page's panel sheet was made from, by drawing id, so a change of style can redraw them */
+  readonly layouts: Readonly<Record<string, string>>;
+}
+
 export interface Doc {
   readonly id: string;
+  /** films from before there were kinds have none, and are films */
+  readonly kind?: Kind;
   readonly name: string;
   readonly w: number;
   readonly h: number;
@@ -85,7 +111,17 @@ export interface Doc {
   readonly audio: readonly AudioClip[];
   /** where the camera is, key by key (core/camera.ts). Films from before there was a camera have none */
   readonly camera?: readonly CamKey[];
+  /** a comic's panel style */
+  readonly panels?: PanelStyle;
 }
+
+export const kindOf = (d: Doc): Kind => d.kind ?? 'film';
+/** the layer that holds a comic's panels, if it has one */
+export const panelLayer = (d: Doc): Layer | undefined => d.layers.find((l) => l.role === 'panels');
+/** the layer a comic's lettering goes on */
+export const wordsLayer = (d: Doc): Layer | undefined => d.layers.find((l) => l.role === 'words');
+/** the layer to start drawing on: the top one that isn't a comic's panels or words */
+export const topLayer = (d: Doc): Layer => [...d.layers].reverse().find((l) => !l.role) ?? d.layers.at(-1)!;
 
 export const NO_TILES: Tiles = new Map();
 
@@ -113,13 +149,27 @@ export function newLayer(name: string, props: Partial<Layer> = {}): Layer {
   };
 }
 
-export function newDoc(o: { name?: string; w?: number; h?: number; fps?: number; paper?: Paper } = {}): Doc {
-  return {
+export const PANEL_STYLE: PanelStyle = { gutter: 28, margin: 48, border: 6, round: 0, ink: '#1c1e24', paper: '#ffffff', layouts: {} };
+
+export function newDoc(o: { name?: string; w?: number; h?: number; fps?: number; paper?: Paper; kind?: Kind } = {}): Doc {
+  const d: Doc = {
     id: uid(), name: o.name ?? 'Untitled', w: o.w ?? 1920, h: o.h ?? 1080, fps: o.fps ?? 12,
     paper: o.paper ?? { colour: '#ffffff', grain: 0.5 }, fx: [],
     layers: [newLayer('Colour'), newLayer('Line')],
     cels: new Map(), audio: [],
   };
+  return o.kind && o.kind !== 'film' ? asKind(d, o.kind) : d;
+}
+
+/** the same work as another kind. A comic gets a panels layer on top if it has none; nothing is thrown away */
+export function asKind(d: Doc, kind: Kind): Doc {
+  let next: Doc = { ...d, kind };
+  const n = Math.max(1, docLength(d)), blank = () => Array.from({ length: n }, () => ({ id: uid(), cel: null, hold: 1 }));
+  if (kind === 'comic' && !panelLayer(d)) {
+    next = { ...next, layers: [...next.layers, newLayer('Panels', { role: 'panels', locked: true, track: blank() })], panels: d.panels ?? PANEL_STYLE };
+  }
+  if (kind === 'comic' && !wordsLayer(d)) next = { ...next, layers: [...next.layers, newLayer('Words', { role: 'words', track: blank() })] };
+  return kind === 'comic' ? pageTracks(next) : next;
 }
 
 // ── reading ─────────────────────────────────────────────────────────────────────────────────
@@ -324,4 +374,68 @@ export function duplicateLayer(d: Doc, id: string): [Doc, string] {
     track: src.track.map((b) => ({ id: uid(), cel: b.cel ? map.get(b.cel)! : null, hold: b.hold })),
   };
   return [{ ...d, layers: [...d.layers.slice(0, i + 1), copy, ...d.layers.slice(i + 1)] }, copy.id];
+}
+
+// ── pages: a comic's frames, one drawing per layer on each
+
+/** every layer with exactly one block per page, so a drawing never runs on onto the pages after it.
+ *  Held drawings become the same drawing on each page they were held over; past a layer's end, blank */
+export function pageTracks(d: Doc): Doc {
+  const n = Math.max(1, docLength(d));
+  let changed = false;
+  const layers = d.layers.map((l) => {
+    if (l.track.length === n && l.track.every((b) => b.hold === 1)) return l;
+    changed = true;
+    const track: Block[] = [];
+    for (const b of l.track) {
+      track.push(b.hold === 1 ? b : { ...b, hold: 1 });
+      for (let k = 1; k < b.hold && track.length < n; k++) track.push({ id: uid(), cel: b.cel, hold: 1 });
+      if (track.length >= n) break;
+    }
+    while (track.length < n) track.push({ id: uid(), cel: null, hold: 1 });
+    return { ...l, track };
+  });
+  return changed ? { ...d, layers } : d;
+}
+
+/** before drawing on a page: the page has its own block, and a drawing no other page shares */
+export function ownPage(d: Doc, layerId: string, page: number): Doc {
+  d = pageTracks(d);
+  const l = layerById(d, layerId), b = l?.track[page];
+  if (!l || !b?.cel || !l.track.some((o) => o !== b && o.cel === b.cel)) return d;
+  const [next, cel] = copyCel(d, b.cel);
+  return setTrack(next, layerId, l.track.map((o) => (o === b ? { ...o, cel } : o)));
+}
+
+/** a page after `page`: blank, or a copy of it. The panels come along either way */
+export function addPage(d: Doc, page: number, copy: boolean): Doc {
+  d = pageTracks(d);
+  for (const l of d.layers) {
+    const b = l.track[page];
+    let cel: string | null = null;
+    if (l.role === 'panels') cel = b?.cel ?? null;
+    else if (copy) [d, cel] = copyCel(d, b?.cel ?? null);
+    const now = layerById(d, l.id)!;
+    d = setTrack(d, l.id, [...now.track.slice(0, page + 1), { id: uid(), cel, hold: 1 }, ...now.track.slice(page + 1)]);
+  }
+  return d;
+}
+
+/** takes a page out of every layer; the last page stays */
+export function removePage(d: Doc, page: number): Doc {
+  d = pageTracks(d);
+  if (docLength(d) <= 1) return d;
+  for (const l of d.layers) d = setTrack(d, l.id, l.track.filter((_, i) => i !== page));
+  return prune(d);
+}
+
+/** moves a page to another place */
+export function movePage(d: Doc, from: number, to: number): Doc {
+  d = pageTracks(d);
+  for (const l of d.layers) {
+    const t = [...l.track], [b] = t.splice(from, 1);
+    t.splice(to, 0, b);
+    d = setTrack(d, l.id, t);
+  }
+  return d;
 }

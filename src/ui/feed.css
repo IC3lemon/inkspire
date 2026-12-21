@@ -44,6 +44,25 @@
 
 .post .film { position: relative; justify-self: center; max-width: 100%; background: var(--paper); outline: 1px solid rgb(38 48 45 / 0.45); }
 .post video { display: block; width: 100%; height: 100%; object-fit: contain; }
+/* a drawing, or a comic's pages, side by side and turned sideways */
+.post .pagestrip { display: flex; width: 100%; height: 100%; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain; }
+.post .pagestrip::-webkit-scrollbar { display: none; }
+.post .pagestrip:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+.post .pagestrip img { flex: 0 0 100%; width: 100%; height: 100%; object-fit: contain; scroll-snap-align: center; scroll-snap-stop: always; user-select: none; -webkit-user-drag: none; }
+.post .turn {
+  position: absolute; top: 50%; translate: 0 -50%; width: 36px; height: 52px; display: grid; place-items: center; font: 34px/1 system-ui, sans-serif; color: var(--ink);
+  background: color-mix(in srgb, var(--paper) 86%, transparent); outline: 1px solid var(--line-c); box-shadow: var(--low); opacity: 0.85; transition: opacity 0.15s;
+}
+.post .turn:hover { opacity: 1; }
+.post .turn.back { left: 6px; border-radius: 3px 8px 8px 3px; }
+.post .turn.on { right: 6px; border-radius: 8px 3px 3px 8px; }
+.post .pageno { position: absolute; right: 8px; top: 8px; padding: 0 8px 1px; font-size: 14px; background: var(--paper); outline: 1px solid var(--line-c); rotate: 1.2deg; pointer-events: none; }
+.post .dots { position: absolute; left: 50%; bottom: -22px; translate: -50%; display: flex; gap: 2px; }
+.post .dots button { width: 14px; height: 14px; display: grid; place-items: center; }
+.post .dots button::after { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--line-c); }
+.post .dots button.on::after { background: var(--red); width: 8px; height: 8px; }
+.post .film.still:has(.dots) { margin-bottom: 18px; }
+@media (pointer: coarse) { .post .turn { display: none; } }
 .post .held {
   position: absolute; right: 8px; bottom: 8px; padding: 1px 9px 2px; font-size: 14px; pointer-events: none;
   background: var(--paper); outline: 1px solid var(--line-c); box-shadow: var(--low); rotate: -1.5deg; animation: come 0.2s ease;

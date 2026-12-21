@@ -1,12 +1,13 @@
 // The tools, lying at the edge of the table with their working ends toward the page. The one in
 // your hand is slid out.
+import { effect, untracked } from '@preact/signals';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { TOOL_KEYS } from '../commands.ts';
 import { brushById, BRUSHES, ERASERS, type Brush } from '../paint/brushes.ts';
 import { MODE, type BrushParams } from '../paint/engine.ts';
 import {
-  activeBrush, brushId, doc, frame, lettering, through, clipKind, clipPixels, brushParams, colour, eraserId, fill, hasSelection, mirror, panel, prefs, selectKind, setPref, shape, shapeFill,
-  restore, stock, toggle, tool, tweak, tweaks, type Tool,
+  activeBrush, brushId, doc, frame, kind, lettering, through, clipKind, clipPixels, brushParams, colour, eraserId, fill, hasSelection, mirror, panel, prefs, selectKind, setPref, shape, shapeFill,
+  restore, say, stock, toggle, tool, tweak, tweaks, type Balloon, type Tail, type Tool,
 } from '../state.ts';
 import { clearDrawing, duplicatePixels, floatBox, settle, unsettle } from '../studio.ts';
 import { keyAt, keysOf, type Ease } from '../core/camera.ts';
@@ -62,7 +63,7 @@ export function Dock() {
       <ToolBtn t="select" tip="Lasso" n="select" />
       <ToolBtn t="move" tip="Move" n="move" />
       <ToolBtn t="text" tip="Lettering" n="text" />
-      <ToolBtn t="camera" tip="Camera" n="camera" />
+      {kind.value === 'film' && <ToolBtn t="camera" tip="Camera" n="camera" />}
       <button type="button" class="thing dish" data-pop="colour" data-tip="Colour" data-key="Q" aria-label="Colour" onClick={() => toggle('colour')}><Thing id="dish" /></button>
       <div class="scrap">
         <Fader label="Size" v={p.size} min={b.id === 'pixel' ? 1 : 0.5} max={b.max} log taper def={b.size} set={setSize} show={(v) => (v < 10 ? v.toFixed(1) : String(Math.round(v)))} />
@@ -240,6 +241,57 @@ export function Strip() {
 
 // ── lettering
 
+const TAIL_ARROWS: Record<Tail, string> = { sw: '↙', s: '↓', se: '↘', e: '→', ne: '↗', n: '↑', nw: '↖', w: '←', none: '·' };
+const TAIL_NAMES: Record<Tail, string> = { sw: 'down left', s: 'down', se: 'down right', e: 'right', ne: 'up right', n: 'up', nw: 'up left', w: 'left', none: 'none' };
+
+// where the strip has no room to say how lettering starts, it's said once when the tool is picked
+let toldLettering = false;
+effect(() => {
+  if (tool.value !== 'text' || toldLettering) return;
+  toldLettering = true;
+  if (!matchMedia('(min-width: 1700px)').matches) untracked(() => say('Touch the page where the words go', 3200));
+});
+
+const BALLOONS: readonly Balloon[] = ['none', 'speech', 'thought', 'shout', 'whisper', 'caption'];
+const BALLOON_NAMES: Record<Balloon, string> = { none: 'No balloon', speech: 'Speech', thought: 'Thought', shout: 'Shout', whisper: 'Whisper', caption: 'Caption' };
+/** a little picture of each balloon */
+function BalloonMark({ b }: { b: Balloon }) {
+  const spikes = Array.from({ length: 16 }, (_, i) => { const u = (i / 16) * Math.PI * 2, k = i % 2 ? 1 : 1.35; return `${12 + Math.cos(u) * 8 * k},${10 + Math.sin(u) * 5.6 * k}`; }).join(' ');
+  return (
+    <svg class="balloonmark" width="24" height="20" viewBox="0 0 24 20" aria-hidden="true">
+      {b === 'none' && <path d="M7 16 L12 4 L17 16 M9 11.6 H15" />}
+      {(b === 'speech' || b === 'whisper') && <path class={b} d="M12 2 C19 2 22 5.2 22 8.6 C22 12 18.6 15 12 15 L6 18.6 L8.2 14.4 C4 13.4 2 11 2 8.6 C2 5.2 5 2 12 2 Z" />}
+      {b === 'thought' && <><path d="M7 5 C7 2 11 1 13 3 C15 1 19 2 19 5 C22 5 23 9 20 10.5 C21 13 17 14.5 15 13 C13 15 8.6 15 8 12.6 C4.6 13 3 9.6 5 8.4 C3 7 4.4 4.4 7 5 Z" /><circle cx="5" cy="16" r="1.6" /><circle cx="2.6" cy="18.4" r="1" /></>}
+      {b === 'shout' && <polygon points={spikes} />}
+      {b === 'caption' && <rect x="2" y="5" width="20" height="10" />}
+    </svg>
+  );
+}
+function BalloonPop() {
+  const o = lettering.value, set = (p: Partial<typeof o>) => { lettering.value = { ...lettering.peek(), ...p }; };
+  const tails = o.balloon !== 'none' && o.balloon !== 'caption';
+  return (
+    <Pop id="balloon" side="below" title="Balloon" w={250}>
+      <div class="balloons" role="radiogroup" aria-label="Balloon">
+        {BALLOONS.map((b) => (
+          <button type="button" key={b} role="radio" aria-checked={o.balloon === b} class={cx('btn', o.balloon === b && 'on')} onClick={() => set({ balloon: b })}>
+            <BalloonMark b={b} /><span>{BALLOON_NAMES[b]}</span>
+          </button>
+        ))}
+      </div>
+      {tails && <>
+        <h3>Tail</h3>
+        <div class="compass" role="radiogroup" aria-label="Where the tail points">
+          {(['nw', 'n', 'ne', 'w', 'none', 'e', 'sw', 's', 'se'] as const).map((t) => (
+            <button type="button" key={t} role="radio" aria-checked={o.tail === t} aria-label={`Tail ${TAIL_NAMES[t]}`} data-tip={t === 'none' ? 'No tail' : `Points ${TAIL_NAMES[t]}`} class={cx('btn', o.tail === t && 'on')} onClick={() => set({ tail: t })}>{TAIL_ARROWS[t]}</button>
+          ))}
+        </div>
+      </>}
+      <p class="fine">Type the words, then set them: the balloon is drawn round them, and can be moved, sized and turned like anything picked up.</p>
+    </Pop>
+  );
+}
+
 function TextStrip() {
   const o = lettering.value, set = (p: Partial<typeof o>) => { lettering.value = { ...lettering.peek(), ...p }; };
   return <>
@@ -247,7 +299,9 @@ function TextStrip() {
     <Slider label="Size" v={o.size} min={8} max={600} log def={72} show={(v) => String(Math.round(v))} set={(v) => set({ size: Math.round(v) })} />
     <Check label="Bold" v={o.bold} set={(bold) => set({ bold })} />
     <Check label="Outline" v={o.outline} set={(outline) => set({ outline })} />
-    <Reset show={!stock(lettering)} tip="Hand lettering, 72, plain" onClick={() => restore(lettering)} />
+    <Btn tip="A balloon round the words, and where its tail points" pop="balloon" cls="balloonbtn"><BalloonMark b={o.balloon} />{o.balloon === 'none' ? 'Balloon' : BALLOON_NAMES[o.balloon]}</Btn>
+    <BalloonPop />
+    <Reset show={!stock(lettering)} tip="Hand lettering, 72, plain, no balloon" onClick={() => restore(lettering)} />
     <span class="gap" />
     {typing.value ? <>
       <Btn tip="Put the words on the page" k="Ctrl+Enter" onClick={() => void placeText()}>Place</Btn>
@@ -255,7 +309,7 @@ function TextStrip() {
     </> : floatBox.value ? <>
       <Btn tip="Put it back" k="Escape" onClick={unsettle}>Take back</Btn>
       <Btn tip="Set it down" k="Enter" onClick={settle}>Set down</Btn>
-    </> : <span class="say">Touch the page where the words go</span>}
+    </> : <span class="say roomy">Touch where the words go</span>}
   </>;
 }
 

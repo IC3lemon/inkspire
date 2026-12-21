@@ -158,7 +158,7 @@ export function App() {
 function TopLeft() {
   return (
     <div class="top left">
-      <Btn tip="Your films" pop="home">Films</Btn>
+      <Btn tip="Your films, drawings and comics" pop="home">Shelf</Btn>
       <span class="steps"><Act id="undo">Undo</Act><Act id="redo">Redo</Act></span>
     </div>
   );

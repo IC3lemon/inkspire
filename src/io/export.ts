@@ -4,7 +4,7 @@ import { celAt, docLength, type Doc } from '../core/doc.ts';
 import { isMoving } from '../core/fx.ts';
 import { mixdown } from '../audio/audio.ts';
 import { gpu, invalidate, settle, unmultiply } from '../studio.ts';
-import { busy, doc, playing, range } from '../state.ts';
+import { busy, doc, playing, range, say } from '../state.ts';
 import { download, fileName } from './store.ts';
 import type { VideoCodec } from 'mediabunny';
 
@@ -232,4 +232,131 @@ export function zip(files: { name: string; data: Uint8Array<ArrayBuffer> }[]): B
   v.setUint32(12, size, true);
   v.setUint32(16, at, true);
   return new Blob([...parts, ...index, end], { type: 'application/zip' });
+}
+
+// ── pictures: a drawing, or a comic's pages
+
+export type PictureFormat = 'png' | 'jpeg' | 'webp';
+const MIME: Record<PictureFormat, string> = { png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp' };
+
+/** one page as a picture, `scale` times the page's size. JPEG has no see-through, so it always has its paper */
+export function picture(d: Doc, f: number, scale: number, paper: boolean): OffscreenCanvas {
+  const px = new Uint8Array(d.w * d.h * 4);
+  gpu.compose(d, { frame: f, paper });
+  gpu.read(px);
+  unmultiply(px);
+  const full = new OffscreenCanvas(d.w, d.h);
+  full.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(px.buffer), d.w, d.h), 0, 0);
+  if (scale === 1) return full;
+  const out = new OffscreenCanvas(Math.max(1, Math.round(d.w * scale)), Math.max(1, Math.round(d.h * scale))), g = out.getContext('2d')!;
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(full, 0, 0, out.width, out.height);
+  return out;
+}
+async function encode(c: OffscreenCanvas, format: PictureFormat, paperColour: string): Promise<Blob> {
+  if (format === 'jpeg') {
+    // flattened onto its paper first, or see-through parts come out black
+    const flat = new OffscreenCanvas(c.width, c.height), g = flat.getContext('2d')!;
+    g.fillStyle = paperColour;
+    g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(c, 0, 0);
+    c = flat;
+  }
+  const b = await c.convertToBlob({ type: MIME[format], quality: format === 'png' ? undefined : 0.92 });
+  // some browsers make a PNG when asked for something they can't write
+  if (b.type !== MIME[format]) throw new Error(`This browser can't make ${format.toUpperCase()} pictures. Try PNG.`);
+  return b;
+}
+
+/** the page in front of you, as a picture file */
+export async function exportPicture(o: { format: PictureFormat; scale: number; paper: boolean; page?: number }): Promise<void> {
+  settle();
+  const d = doc.peek(), f = o.page ?? 0;
+  try {
+    const b = await encode(picture(d, f, o.scale, o.paper || o.format === 'jpeg'), o.format, d.paper.colour);
+    const many = docLength(d) > 1;
+    download(b, `${fileName(d)}${many ? `_${f + 1}` : ''}.${o.format === 'jpeg' ? 'jpg' : o.format}`);
+  } finally {
+    invalidate();
+  }
+}
+
+export type PagesAs = 'pages' | 'strip' | 'pdf';
+/** the longest a picture can be in most browsers */
+const TALLEST = 32000;
+
+/** every page of a comic: a picture each (in a zip), one long strip to scroll down, or a PDF */
+export async function exportPages(o: { as: PagesAs; format: 'png' | 'jpeg'; scale: number; paper: boolean }): Promise<void> {
+  settle();
+  playing.value = false;
+  const d = doc.peek(), n = docLength(d), name = fileName(d);
+  let live = true;
+  busy.value = { text: 'Exporting', done: 0, cancel: () => { live = false; } };
+  const step = async (i: number) => { busy.value = { ...busy.peek()!, done: (i + 1) / n }; await breathe(); if (!live) throw new Stopped(); };
+  try {
+    if (o.as === 'pages') {
+      const files: { name: string; data: Uint8Array<ArrayBuffer> }[] = [];
+      for (let f = 0; f < n; f++) {
+        const b = await encode(picture(d, f, o.scale, o.paper || o.format === 'jpeg'), o.format, d.paper.colour);
+        files.push({ name: `${name}_${String(f + 1).padStart(3, '0')}.${o.format === 'jpeg' ? 'jpg' : 'png'}`, data: new Uint8Array(await b.arrayBuffer()) });
+        await step(f);
+      }
+      download(zip(files), `${name}.zip`);
+    } else if (o.as === 'strip') {
+      // as tall as browsers allow: past that, smaller
+      const scale = Math.min(o.scale, TALLEST / (d.h * n));
+      const w = Math.round(d.w * scale), h = Math.round(d.h * scale), strip = new OffscreenCanvas(w, h * n), g = strip.getContext('2d')!;
+      for (let f = 0; f < n; f++) {
+        g.drawImage(picture(d, f, scale, o.paper || o.format === 'jpeg'), 0, f * h, w, h);
+        await step(f);
+      }
+      download(await encode(strip, o.format, d.paper.colour), `${name}.${o.format === 'jpeg' ? 'jpg' : 'png'}`);
+      if (scale < o.scale) say(`It came out ${Math.round((scale / o.scale) * 100)}% of the size you asked for: browsers can't make a picture any longer`, 6000);
+    } else {
+      const pages: { jpeg: Uint8Array<ArrayBuffer>; w: number; h: number }[] = [];
+      for (let f = 0; f < n; f++) {
+        const c = picture(d, f, o.scale, true);
+        pages.push({ jpeg: new Uint8Array(await (await encode(c, 'jpeg', d.paper.colour)).arrayBuffer()), w: c.width, h: c.height });
+        await step(f);
+      }
+      download(pdf(pages, d.name), `${name}.pdf`);
+    }
+  } catch (e) {
+    if (!(e instanceof Stopped)) throw e;
+  } finally {
+    busy.value = null;
+    invalidate();
+  }
+}
+
+/** a PDF of whole-page pictures, at 150 pictures' pixels to the inch. Pictures are JPEG, which PDF takes as it is */
+export function pdf(pages: readonly { jpeg: Uint8Array<ArrayBuffer>; w: number; h: number }[], title: string): Blob {
+  const enc = new TextEncoder(), parts: Uint8Array<ArrayBuffer>[] = [], at: number[] = [];
+  let size = 0;
+  const put = (b: Uint8Array<ArrayBuffer> | string) => { const u = typeof b === 'string' ? enc.encode(b) : b; parts.push(u as Uint8Array<ArrayBuffer>); size += u.length; };
+  const obj = (n: number, body: string, stream?: Uint8Array<ArrayBuffer>) => {
+    at[n] = size;
+    put(`${n} 0 obj\n${body}\n`);
+    if (stream) { put('stream\n'); put(stream); put('\nendstream\n'); }
+    put('endobj\n');
+  };
+  // PDF strings are bytes; anything past ASCII is left out of the title rather than garbled
+  const safe = title.replace(/[^\x20-\x7e]/g, '').replace(/[()\\]/g, (c) => '\\' + c) || 'inkspire';
+  put('%PDF-1.4\n%\xe2\xe3\xcf\xd3\n');
+  const kids = pages.map((_, i) => `${4 + i * 3} 0 R`).join(' ');
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2, `<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>`);
+  obj(3, `<< /Title (${safe}) /Producer (inkspire) >>`);
+  pages.forEach((p, i) => {
+    const page = 4 + i * 3, img = page + 1, ink = page + 2, W = +((p.w * 72) / 150).toFixed(2), H = +((p.h * 72) / 150).toFixed(2);
+    obj(page, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /XObject << /P ${img} 0 R >> >> /Contents ${ink} 0 R >>`);
+    obj(img, `<< /Type /XObject /Subtype /Image /Width ${p.w} /Height ${p.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${p.jpeg.length} >>`, p.jpeg);
+    const draw = enc.encode(`q ${W} 0 0 ${H} 0 0 cm /P Do Q`) as Uint8Array<ArrayBuffer>;
+    obj(ink, `<< /Length ${draw.length} >>`, draw);
+  });
+  const count = 4 + pages.length * 3, xref = size;
+  put(`xref\n0 ${count}\n0000000000 65535 f \n`);
+  for (let n = 1; n < count; n++) put(`${String(at[n]).padStart(10, '0')} 00000 n \n`);
+  put(`trailer\n<< /Size ${count} /Root 1 0 R /Info 3 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new Blob(parts, { type: 'application/pdf' });
 }

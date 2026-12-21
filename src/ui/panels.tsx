@@ -1,13 +1,13 @@
 // Film, export, together, settings.
 import { useEffect, useState } from 'preact/hooks';
 import { COMMANDS, keyLabel, saveCopy } from '../commands.ts';
-import { docLength } from '../core/doc.ts';
-import { exportFilm, type Format } from '../io/export.ts';
+import { asKind, docLength, kindOf, type Kind } from '../core/doc.ts';
+import { exportFilm, exportPages, exportPicture, type Format, type PagesAs, type PictureFormat } from '../io/export.ts';
 import { download, fileName } from '../io/store.ts';
 import { leaveRoom, link, me, nameOf, online, people, probe, room, startRoom, unread } from '../net/room.ts';
 import { mic, talking, toggleMic, VOICE_READY } from '../net/voice.ts';
 import { NameBox, Waves } from './room.tsx';
-import { commit, doc, frame, panel, prefs, range, restore, say, setPref, SETTINGS, stock, tweaks } from '../state.ts';
+import { commit, doc, frame, kind, panel, prefs, range, restore, say, setPref, SETTINGS, stock, tweaks } from '../state.ts';
 import { resizePage, settle, snapshot } from '../studio.ts';
 import { fit } from '../view.ts';
 import { Act, Check, cx, pct, Pop, Reset, Seg, Slider, Text } from './bits.tsx';
@@ -15,9 +15,14 @@ import { Wheel } from './colour.tsx';
 import { posting, PostForm } from './feed.tsx';
 import { FpsSeg } from './timeline.tsx';
 
-export const SIZES: readonly (readonly [string, number, number])[] = [
+type Size = readonly [string, number, number];
+export const SIZES: readonly Size[] = [
   ['Wide', 1920, 1080], ['Tall', 1080, 1920], ['Square', 1080, 1080], ['4 : 3', 1440, 1080],
 ];
+const DRAWING_SIZES: readonly Size[] = [['Square', 2048, 2048], ['Portrait', 1536, 2048], ['Landscape', 2048, 1536], ['Wide', 1920, 1080]];
+const COMIC_SIZES: readonly Size[] = [['Page', 1500, 2250], ['Strip', 2400, 800], ['Square', 2000, 2000], ['Phone', 1080, 1920]];
+export const sizesFor = (k: Kind): readonly Size[] => (k === 'comic' ? COMIC_SIZES : k === 'drawing' ? DRAWING_SIZES : SIZES);
+export const KIND_NAMES: Record<Kind, string> = { film: 'Film', drawing: 'Drawing', comic: 'Comic' };
 
 export function FilmPop() {
   const d = doc.value, [stretch, setStretch] = useState(false), [paper, setPaper] = useState(false);
@@ -26,14 +31,22 @@ export function FilmPop() {
     if (Number.isFinite(w) && Number.isFinite(h)) { resizePage(c(w), c(h), stretch); fit(); }
   };
   const set = (p: Partial<typeof d.paper>) => commit({ ...doc.peek(), paper: { ...doc.peek().paper, ...p } }, 'paper');
+  const k = kindOf(d), many = docLength(d) > 1;
+  const become = (to: Kind) => {
+    if (to === k) return;
+    settle();
+    commit(asKind(doc.peek(), to));
+    if (to === 'drawing' && many) say('A drawing shows one page: the others are kept, and come back if it turns into a film or a comic', 6000);
+  };
   return (
-    <Pop id="film" side="above" title="This film" w={300}>
-      <Text label="Film name" cls="title" v={d.name} set={(name) => name !== d.name && commit({ ...doc.peek(), name })} />
-      <h3>Frames per second</h3>
-      <FpsSeg />
+    <Pop id="film" side="above" title={`This ${KIND_NAMES[k].toLowerCase()}`} w={300}>
+      <Text label="Name" cls="title" v={d.name} set={(name) => name !== d.name && commit({ ...doc.peek(), name })} />
+      <Seg label="Kind" v={k} set={become} opts={[['film', 'Film', 'Drawings that move'], ['drawing', 'Drawing', 'One page'], ['comic', 'Comic', 'Pages of panels']]} />
+      {k === 'film' && <><h3>Frames per second</h3>
+      <FpsSeg /></>}
       <h3>Page</h3>
       <div class="sizes">
-        {SIZES.map(([n, w, h]) => (
+        {sizesFor(k).map(([n, w, h]) => (
           <button type="button" key={n} class={cx('btn word', d.w === w && d.h === h && 'on')} onClick={() => size(w, h)}>
             <i style={{ width: `${(w / Math.max(w, h)) * 30}px`, height: `${(h / Math.max(w, h)) * 30}px` }} />{n}
           </button>
@@ -58,11 +71,52 @@ export function FilmPop() {
 }
 
 export function ExportPop() {
+  const k = kind.value;
+  return k === 'film' ? <FilmExport /> : <PictureExport k={k} />;
+}
+
+/** a drawing as a picture; a comic as its pages, one long strip, or a PDF */
+function PictureExport({ k }: { k: 'drawing' | 'comic' }) {
+  const [format, setFormat] = useState<PictureFormat>('png'), [scale, setScale] = useState(1), [paper, setPaper] = useState(true);
+  const [as, setAs] = useState<PagesAs>('pages'), [post, setPost] = useState(false), open = panel.value === 'export';
+  const sending = !!posting.value;
+  useEffect(() => { if (!open && !sending) setPost(false); }, [open, sending]);
+  const d = doc.value, n = docLength(d), comic = k === 'comic', w = Math.round(d.w * scale), h = Math.round(d.h * scale);
+  const fail = (e: unknown) => say(e instanceof Error ? e.message : 'Export failed', 8000);
+  const go = () => {
+    panel.value = null;
+    if (comic) exportPages({ as, format: format === 'webp' ? 'png' : format, scale, paper }).catch(fail);
+    else exportPicture({ format, scale, paper, page: frame.peek() }).catch(fail);
+  };
+  const what = !comic ? format.toUpperCase() : as === 'pdf' ? 'PDF' : as === 'strip' ? 'one long strip' : `${n} ${n === 1 ? 'page' : 'pages'}`;
+  return (
+    <Pop id="export" side="below" title="Export" w={300}>
+      {post ? <PostForm picked={false} back={() => setPost(false)} /> : <>
+      {comic && <Seg label="As" v={as} set={setAs} opts={[['pages', 'Pages', 'A picture of each page, in a zip'], ['strip', 'Strip', 'Every page, one under another, in one long picture'], ['pdf', 'PDF', 'A PDF to read or print']]} />}
+      {!(comic && as === 'pdf') && <Seg label="Format" v={comic && format === 'webp' ? 'png' : format} set={setFormat}
+        opts={comic ? [['png', 'PNG'], ['jpeg', 'JPEG']] : [['png', 'PNG'], ['jpeg', 'JPEG'], ['webp', 'WebP']]} />}
+      <Seg label="Size" v={scale} set={setScale} opts={[[0.25, '¼'], [0.5, '½'], [1, 'Full'], [2, '2×']]} />
+      {format !== 'jpeg' && !(comic && as === 'pdf') && <Check label="Include the paper" hint="Off leaves the background see-through" v={paper} set={setPaper} />}
+      <p class="fine">{w} × {comic && as === 'strip' ? h * n : h}{comic ? `, ${n} ${n === 1 ? 'page' : 'pages'}` : ''}</p>
+      <button type="button" class="big" onClick={go}>Export {what}</button>
+      <hr />
+      <div class="menu">
+        {comic && <button type="button" class="btn word" onClick={() => { panel.value = null; exportPicture({ format: 'png', scale: 1, paper: true, page: frame.peek() }).catch(fail); }}>This page as PNG</button>}
+        <Act id="save" cls="word">{comic ? 'Comic' : 'Drawing'} file (.ink)</Act>
+        <button type="button" class="btn word" onClick={() => setPost(true)}>Post to the showcase</button>
+      </div>
+      </>}
+    </Pop>
+  );
+}
+
+function FilmExport() {
   const [format, setFormat] = useState<Format>('mp4'), [scale, setScale] = useState(1), [paper, setPaper] = useState(true), [picked, setPicked] = useState(false);
   const d = doc.value, r = range.value, n = picked && r ? r.to - r.from + 1 : docLength(d), even = (v: number) => Math.round((v * scale) / 2) * 2;
   // posting to the showcase takes the slip over; it opens on export again unless a post is on its way
   const [post, setPost] = useState(false), open = panel.value === 'export';
-  useEffect(() => { if (!open && !posting.peek()) setPost(false); }, [open]);
+  const sending = !!posting.value;
+  useEffect(() => { if (!open && !sending) setPost(false); }, [open, sending]);
   const go = () => {
     panel.value = null;
     exportFilm({ format, scale, paper: paper || format === 'mp4' || format === 'webm', picked: picked && !!r })

@@ -18,9 +18,10 @@ export function TextBox() {
   const lines = t.text.split('\n'), wide = Math.max(...lines.map((l) => ruler.measureText(l).width), o.size * 0.6);
   const out = o.outline ? outlineWidth(o.size) : 0, ring = Array.from({ length: 12 }, (_, i) => `${(Math.cos(i / 1.91) * out).toFixed(1)}px ${(Math.sin(i / 1.91) * out).toFixed(1)}px 0 ${outlineOf()}`).join();
   return (
-    <textarea ref={ref} class="lettering" spellcheck={false} aria-label="Words to put on the page" value={t.text} rows={lines.length}
+    <textarea ref={ref} class="lettering" spellcheck={false} aria-label="Words to put on the page" value={t.text} rows={lines.length} data-balloon={o.balloon === 'none' ? undefined : o.balloon}
       style={{ transform: `matrix(${ax - ox},${ay - oy},${bx - ox},${by - oy},${ox},${oy})`, font: fontOf(o), lineHeight: String(LINE), color: colour.value,
-        width: px(Math.ceil(wide + o.size * 0.3)), height: px(Math.ceil(lines.length * o.size * LINE)), textShadow: out ? ring : 'none', '--u': String(1 / Math.max(0.02, Math.hypot(bx - ox, by - oy))) }}
+        width: px(Math.ceil(wide + o.size * 0.3)), height: px(Math.ceil(lines.length * o.size * LINE)), textShadow: out ? ring : 'none', '--u': String(1 / Math.max(0.02, Math.hypot(bx - ox, by - oy))),
+        '--pad': px(o.size * 0.55), '--bw': px(Math.max(2, o.size * 0.055)) }}
       onInput={(e) => { typing.value = { ...t, text: e.currentTarget.value }; }}
       onKeyDown={(e) => {
         e.stopPropagation();

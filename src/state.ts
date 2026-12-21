@@ -1,7 +1,7 @@
 // Everything the interface shows, as signals. The document itself only changes through
 // commit() / undo() / redo(), so nothing can slip past history, autosave or the network.
 import { computed, effect, signal, type Signal } from '@preact/signals';
-import { docLength, layerById, newDoc, type Doc, type FrameClip, type Range } from './core/doc.ts';
+import { docLength, kindOf, layerById, newDoc, topLayer, type Doc, type FrameClip, type Range } from './core/doc.ts';
 import { apply, step as stepBack, type TileOps } from './core/patch.ts';
 import { brushById, type Brush } from './paint/brushes.ts';
 import type { BrushParams } from './paint/engine.ts';
@@ -49,8 +49,10 @@ function kept<T>(key: string, start: T): Signal<T> {
 export const doc = signal<Doc>(newDoc());
 export const frame = signal(0);
 export const layerId = signal(doc.peek().layers[1].id);
-export const layer = computed(() => layerById(doc.value, layerId.value) ?? doc.value.layers.at(-1)!);
+export const layer = computed(() => layerById(doc.value, layerId.value) ?? topLayer(doc.value));
 export const length = computed(() => docLength(doc.value));
+/** film, drawing or comic */
+export const kind = computed(() => kindOf(doc.value));
 /** frames picked on the timesheet */
 export const range = signal<Range | null>(null);
 export const clipFrames = signal<FrameClip | null>(null);
@@ -90,7 +92,10 @@ export function tweak(b: Brush, p: Partial<BrushParams> | null): void {
 
 export type Font = 'hand' | 'comic' | 'sans' | 'serif';
 /** lettering: size is in page px */
-export const lettering = kept('text', { font: 'hand' as Font, size: 72, bold: false, outline: false });
+export type Balloon = 'none' | 'speech' | 'thought' | 'shout' | 'whisper' | 'caption';
+/** where a balloon's tail points, as a compass point, or nowhere */
+export type Tail = 'none' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw';
+export const lettering = kept('text', { font: 'hand' as Font, size: 72, bold: false, outline: false, balloon: 'none' as Balloon, tail: 'sw' as Tail });
 /** the page is shown the way the camera sees it */
 export const through = signal(false);
 
@@ -113,6 +118,8 @@ export const prefs = kept('prefs', {
   hint: true,
   /** the first visit's notes have been seen */
   welcomed: false,
+  /** in a comic, a stroke stays inside the panel it starts in */
+  panelClip: true,
 });
 /** the settings a person chooses, as opposed to what the app remembers for them */
 export const SETTINGS = ['theme', 'steady', 'pressure', 'sound', 'guides', 'fingerDraws', 'lowLatency', 'loop', 'dock'] as const;
@@ -188,7 +195,7 @@ export function commit(next: Doc, key?: string): void {
 /** swap the document in without making history (opening a file, a collaborator's edit) */
 export function show(next: Doc): void {
   doc.value = next;
-  if (!layerById(next, layerId.peek())) layerId.value = next.layers.at(-1)!.id;
+  if (!layerById(next, layerId.peek())) layerId.value = topLayer(next).id;
   const r = range.peek();
   if (r && !r.layers.some((id) => layerById(next, id))) range.value = null;
 }

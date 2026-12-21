@@ -1,7 +1,7 @@
 // The shelf: every film lives in this browser's database and saves itself. Only drawings that
 // changed since the last save are written, so autosave costs the same at frame 5 and frame 500.
 import { effect, signal } from '@preact/signals';
-import { uid, type Cel, type Doc, type Tiles } from '../core/doc.ts';
+import { kindOf, uid, type Cel, type Doc, type Kind, type Tiles } from '../core/doc.ts';
 import { pack, unpack } from '../core/pack.ts';
 import { assets, loadAsset } from '../audio/audio.ts';
 import { doc, playing, say } from '../state.ts';
@@ -14,6 +14,8 @@ export interface Shelved {
   w: number;
   h: number;
   fps: number;
+  /** film, drawing or comic; shelved before there were kinds, a film */
+  kind?: Kind;
   updated: number;
   thumb: Blob | null;
   meta: Uint8Array<ArrayBuffer>;
@@ -65,7 +67,7 @@ async function write(d: Doc): Promise<void> {
     const asset = assets.get(a.asset);
     if (asset && !base?.audio.some((x) => x.asset === a.asset)) tape.put({ bytes: asset.bytes, type: asset.type }, a.asset);
   }
-  const row: Shelved = { id: d.id, name: d.name, w: d.w, h: d.h, fps: d.fps, updated: Date.now(), thumb, meta: pack(meta) };
+  const row: Shelved = { id: d.id, name: d.name, w: d.w, h: d.h, fps: d.fps, kind: kindOf(d), updated: Date.now(), thumb, meta: pack(meta) };
   t.objectStore('films').put(row);
   await done(t);
   last = d;

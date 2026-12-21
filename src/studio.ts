@@ -3,7 +3,7 @@
 import { frameMatrix, refit } from './core/camera.ts';
 import { effect, signal } from '@preact/signals';
 import {
-  blockAt, celAt, docLength, editTiles, hashOf, hexToRgb, NO_TILES, setCel, uid,
+  blockAt, celAt, docLength, editTiles, hashOf, hexToRgb, kindOf, NO_TILES, ownPage, setCel, topLayer, uid,
   type Block, type Cel, type Doc, type Layer, type Tile, type Tiles,
 } from './core/doc.ts';
 import { isMoving } from './core/fx.ts';
@@ -99,7 +99,7 @@ export function openDoc(d: Doc): void {
   hasSelection.value = false;
   gpu.setSelection(null);
   show(d);
-  layerId.value = d.layers.at(-1)!.id;
+  layerId.value = topLayer(d).id;
   frame.value = 0;
 }
 
@@ -154,7 +154,8 @@ function spec(): FrameSpec {
   const o = onion.peek(), f = frame.peek();
   return {
     frame: f, paper: true, live: live && { layerId: live.layer.id, cel: live.cel }, float: float?.gpu ?? null, ghosts: ghostsHere(f),
-    onion: o.on && !playing.peek() ? { ...o, layerId: layer.peek().id } : null,
+    // a comic's pages and a drawing aren't in-betweens of each other
+    onion: o.on && !playing.peek() && kindOf(doc.peek()) === 'film' ? { ...o, layerId: layer.peek().id } : null,
   };
 }
 
@@ -266,9 +267,14 @@ const dirty: number[] = [];
 export function begin(): boolean {
   settle();
   if (live || across) return false;
-  const d = doc.peek(), l = layer.peek();
+  let d = doc.peek(), l = layer.peek();
   if (l.locked) { say(`${l.name} is locked`); return false; }
   if (!l.visible) { say(`${l.name} is hidden`); return false; }
+  // a comic page is drawn on by itself: its own block, and a drawing no other page shares
+  if (kindOf(d) === 'comic') {
+    const own = ownPage(d, l.id, frame.peek());
+    if (own !== d) { commit(own); d = doc.peek(); l = layer.peek(); }
+  }
   const spot = blockAt(l, frame.peek());
   if (!spot.block) return false;
   // two people starting on the same blank sheet must end up drawing on the same one, so its name
@@ -292,12 +298,23 @@ export function flush(): void {
   }
 }
 
+let lent = false;
+/** the selection holds something only for the stroke under way (a comic's panel): it's emptied when the stroke ends */
+export function borrowSelection(): void { lent = true; }
+export const borrowed = (): boolean => lent;
+function giveBack(): void {
+  if (!lent) return;
+  lent = false;
+  engine.x.selectFill(0);
+}
+
 /** keeps what was painted as one undo step */
 export function finish(): void {
   if (!live) return;
   flush();
   const s = live, edits = engine.commit();
   live = null;
+  giveBack();
   invalidate();
   // engine.loaded now says exactly what the engine holds (the drawing as loaded, plus this), and so does
   // the texture. Both must stay true whatever the film has done meanwhile: a drawing the engine
@@ -325,6 +342,7 @@ export function abandon(): void {
   engine.revert();
   flush();
   live = null;
+  giveBack();
   gpu.endLive(s.cel, s.fresh ? null : s.tiles);
   invalidate();
 }
@@ -343,7 +361,7 @@ export function strokeStyle(seed = (Math.random() * 2 ** 31) | 0): StrokeStyle {
   return {
     brush: brushParams(b), rgb: hexToRgb(colour.peek()), seed, paper,
     blend: t === 'eraser' ? BLEND.erase : l.alphaLock ? BLEND.lock : BLEND.normal,
-    sym: mirror.peek() ? 1 : 0, symX: d.w / 2, symY: d.h / 2, useSel: hasSelection.peek(),
+    sym: mirror.peek() ? 1 : 0, symX: d.w / 2, symY: d.h / 2, useSel: hasSelection.peek() || lent,
   };
 }
 
@@ -370,7 +388,7 @@ export function bucket(x: number, y: number, erase: boolean): void {
 
 export function fillPath(pts: number[], erase: boolean): void {
   if (pts.length < 6) return;
-  engine.lassoFill(pts, hexToRgb(colour.peek()), 1, erase ? BLEND.erase : layer.peek().alphaLock ? BLEND.lock : BLEND.normal, hasSelection.peek());
+  engine.lassoFill(pts, hexToRgb(colour.peek()), 1, erase ? BLEND.erase : layer.peek().alphaLock ? BLEND.lock : BLEND.normal, hasSelection.peek() || lent);
 }
 
 // ── selection

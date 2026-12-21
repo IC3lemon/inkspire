@@ -9,7 +9,8 @@ import {
 import { abandon, clearDrawing, copyPixels, floating, pastePixels, selectAll, selectInvert, selectNone, settle, settleAcross, unsettle } from './studio.ts';
 import { busyHand, flipFloat, handsOff, held, hover, nudgeSize, palette, turnedByHand } from './tools.ts';
 import { blocksIn } from './core/doc.ts';
-import { doc, gesture, layer, through } from './state.ts';
+import { doc, gesture, kind, layer, through } from './state.ts';
+import { dropPage, newPage } from './comic.ts';
 import { actual, flip, home, turnBy, turnTo, zoomAt } from './view.ts';
 import { bring } from './io/import.ts';
 import { download, fileName, saveNow, toFile } from './io/store.ts';
@@ -32,6 +33,14 @@ const C = (group: string, id: string, label: string, keys: string | string[], ru
   group, id, label, keys: [keys].flat(), run, when,
 });
 
+/** time works on films; a comic has pages instead, and a drawing has just the one */
+const byKind = (film: () => void, comic?: () => void) => (): void => {
+  const k = kind.peek();
+  if (k === 'film') film();
+  else if (k === 'comic') comic?.();
+  else if (comic) say('A drawing is one page. To have more, make it a comic or a film in its settings', 4200);
+};
+
 export const COMMANDS: readonly Command[] = [
   C('Draw', 'undo', 'Undo', 'Ctrl+Z', undo, () => canUndo.value),
   C('Draw', 'redo', 'Redo', ['Ctrl+Shift+Z', 'Ctrl+Y'], redo, () => canRedo.value),
@@ -52,16 +61,16 @@ export const COMMANDS: readonly Command[] = [
   C('Time', 'next', 'Next drawing', 'D', () => stepDrawing(1)),
   C('Time', 'back', 'Back a frame', ['ArrowLeft', ','], () => step(-1)),
   C('Time', 'forward', 'Forward a frame', ['ArrowRight', '.'], () => step(1)),
-  C('Time', 'new', 'New drawing', ['W', 'Enter'], () => addDrawing()),
-  C('Time', 'dup', 'New drawing from this one', 'Shift+W', () => addDrawing(true)),
-  C('Time', 'longer', 'Hold longer', ['=', '+'], () => changeHold(1)),
-  C('Time', 'shorter', 'Hold shorter', '-', () => changeHold(-1)),
-  C('Time', 'ones', 'Put on ones', 'Shift+1', () => holdAll(1)),
-  C('Time', 'twos', 'Put on twos', 'Shift+2', () => holdAll(2)),
-  C('Time', 'threes', 'Put on threes', 'Shift+3', () => holdAll(3)),
-  C('Time', 'remove', 'Remove drawing from the sheet', ['Shift+Delete', 'Shift+Backspace'], removeDrawings),
-  C('Time', 'repeat', 'Repeat (same drawings)', 'Shift+R', repeat),
-  C('Time', 'reverse', 'Reverse', 'Shift+D', reverse),
+  C('Time', 'new', 'New drawing (in a comic, a new page)', ['W', 'Enter'], byKind(() => addDrawing(), () => newPage())),
+  C('Time', 'dup', 'New drawing from this one (in a comic, a copy of the page)', 'Shift+W', byKind(() => addDrawing(true), () => newPage(true))),
+  C('Time', 'longer', 'Hold longer', ['=', '+'], byKind(() => changeHold(1))),
+  C('Time', 'shorter', 'Hold shorter', '-', byKind(() => changeHold(-1))),
+  C('Time', 'ones', 'Put on ones', 'Shift+1', byKind(() => holdAll(1))),
+  C('Time', 'twos', 'Put on twos', 'Shift+2', byKind(() => holdAll(2))),
+  C('Time', 'threes', 'Put on threes', 'Shift+3', byKind(() => holdAll(3))),
+  C('Time', 'remove', 'Remove drawing from the sheet (in a comic, the page)', ['Shift+Delete', 'Shift+Backspace'], byKind(removeDrawings, dropPage)),
+  C('Time', 'repeat', 'Repeat (same drawings)', 'Shift+R', byKind(repeat)),
+  C('Time', 'reverse', 'Reverse', 'Shift+D', byKind(reverse)),
   C('Time', 'onion', 'Onion skin', 'O', () => { onion.value = { ...onion.peek(), on: !onion.peek().on }; }),
 
   C('Edit', 'copy', 'Copy selection, or frames', 'Ctrl+C', () => { if (!(hasSelection.peek() && copyPixels())) copyFrames(); }),
@@ -170,6 +179,7 @@ export function listen(): void {
         return;
       }
       const t = TOOL_KEYS[key];
+      if (t === 'camera' && kind.peek() !== 'film') return;
       if (t) {
         if (e.repeat) return;
         const from = tool.peek();

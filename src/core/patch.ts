@@ -13,7 +13,7 @@ export interface ListPatch<T> {
 }
 
 export interface Patch {
-  props?: Partial<Pick<Doc, 'name' | 'w' | 'h' | 'fps' | 'paper' | 'fx' | 'camera'>>;
+  props?: Partial<Pick<Doc, 'name' | 'w' | 'h' | 'fps' | 'paper' | 'fx' | 'camera' | 'kind' | 'panels'>>;
   layers?: ListPatch<PlainLayer>;
   tracks?: Record<string, ListPatch<Block>>;
   audio?: ListPatch<AudioClip>;
@@ -28,7 +28,7 @@ export interface TileOps {
   merge(cur: Tile | null, patch: Uint8Array): Tile | null;
 }
 
-const PROPS = ['name', 'w', 'h', 'fps', 'paper', 'fx', 'camera'] as const;
+const PROPS = ['name', 'w', 'h', 'fps', 'paper', 'fx', 'camera', 'kind', 'panels'] as const;
 
 function listDiff<T extends { id: string }>(a: readonly T[], b: readonly T[], same: (x: T, y: T) => boolean): ListPatch<T> | undefined {
   if (a === b) return;

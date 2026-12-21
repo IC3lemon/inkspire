@@ -102,6 +102,47 @@ test('anything that isn\'t a short video and a picture is refused', async (t) =>
   assert.equal(feed.count, 0);
 });
 
+test('drawings and comics are posted as pictures, a page each', async (t) => {
+  const { feed, dir } = shop(t);
+  await feed.load();
+  const pics = (o: Record<string, unknown>) => pack({ title: 'Lake', author: 'Lemon', w: 1500, h: 2250, ...o });
+  const one = await feed.create(pics({ kind: 'drawing', pages: [WEBP] }), '1.2.3.4');
+  const many = await feed.create(pics({ kind: 'comic', pages: [WEBP, WEBP, WEBP] }), '1.2.3.5');
+  const d = feed.get(one.id)!, c = feed.get(many.id)!;
+  assert.deepEqual([d.kind, d.pages, d.duration, d.sound], ['drawing', 1, 0, false]);
+  assert.deepEqual([c.kind, c.pages], ['comic', 3]);
+  assert.deepEqual(readdirSync(join(dir, many.id)).filter((f) => f.startsWith('page')).sort(), ['page1.webp', 'page2.webp', 'page3.webp']);
+  assert.equal(feed.file(many.id, 'page', 3)!.type, 'image/webp');
+  assert.equal(feed.file(many.id, 'page', 4), null, 'no page past the last');
+  assert.equal(feed.file(many.id, 'page', 0), null);
+  assert.equal(feed.file(many.id, 'video'), null, 'a comic has no video');
+  assert.match(feed.file(many.id, 'poster')!.path, /page1\.webp$/, 'its cover is its first page');
+  assert.equal(feed.file(one.id, 'page', 1)!.type, 'image/webp');
+  // posts from before there were kinds are films
+  const film = await feed.create(post(), '1.2.3.6');
+  assert.deepEqual([feed.get(film.id)!.kind, feed.get(film.id)!.pages], ['film', 0]);
+  assert.equal(feed.file(film.id, 'page', 1), null);
+});
+
+test('pictures that aren\'t pictures, too many pages or too big a page are refused', async (t) => {
+  const { feed } = shop(t);
+  await feed.load();
+  const pics = (o: Record<string, unknown>) => pack({ title: 'Lake', author: 'Lemon', w: 1500, h: 2250, kind: 'comic', ...o });
+  await fails(feed.create(pics({ pages: [] }), '1.1.1.1'), 400);
+  await fails(feed.create(pics({ kind: 'drawing', pages: [WEBP, WEBP] }), '1.1.1.1'), 400);
+  await fails(feed.create(pics({ pages: new Array(LIMITS.pages + 1).fill(WEBP) }), '1.1.1.1'), 400);
+  await fails(feed.create(pics({ pages: [WEBP, MP4] }), '1.1.1.1'), 415);
+  await fails(feed.create(pics({ pages: [WEBP, PNG] }), '1.1.1.1'), 415);
+  await fails(feed.create(pics({ pages: [WEBP, 'not bytes'] }), '1.1.1.1'), 400);
+  const big = new Uint8Array(LIMITS.picture + 1);
+  big.set(WEBP);
+  await fails(feed.create(pics({ pages: [big] }), '1.1.1.1'), 413);
+  const most = new Uint8Array(LIMITS.picture - 10);
+  most.set(WEBP);
+  await fails(feed.create(pics({ pages: [most, most, most, most] }), '1.1.1.1'), 413);
+  assert.equal(feed.count, 0);
+});
+
 test('one vote per browser, changeable, and the feed shows each browser its own', async (t) => {
   const { feed } = shop(t);
   await feed.load();

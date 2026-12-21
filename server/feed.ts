@@ -1,9 +1,10 @@
-// The showcase: short films people post for anyone to see, and a like or a dislike from each browser.
+// The showcase: short films, drawings and comics people post for anyone to see, and a like or a dislike
+// from each browser.
 // Feed knows nothing about HTTP, so it can be tested without a network; serveFeed() at the bottom is
 // the HTTP side of it.
 //
-// On disk, one folder per post: the video, its poster, meta.json, votes.json ({ client: 1 | -1 }) and
-// reports.json. A post is written into a hidden folder and renamed into place, so a half-written one
+// On disk, one folder per post: a film's video and poster, or a drawing's or comic's pages (page1.webp,
+// page2.webp…), and meta.json, votes.json ({ client: 1 | -1 }) and reports.json. A post is written into a hidden folder and renamed into place, so a half-written one
 // is never seen.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -16,6 +17,10 @@ const MB = 1024 * 1024;
 export const LIMITS = {
   video: 15 * MB,
   poster: 1 * MB,
+  /** a drawing is one page; a comic up to this many */
+  pages: 24,
+  /** one page of a drawing or comic */
+  picture: 4 * MB,
   /** the JSON part of a post, everything but the two files */
   head: 64 * 1024,
   title: 80,
@@ -43,17 +48,25 @@ type VideoKind = 'mp4' | 'webm';
 type PosterKind = 'webp' | 'png' | 'jpeg';
 const TYPES: Record<VideoKind | PosterKind, string> = { mp4: 'video/mp4', webm: 'video/webm', webp: 'image/webp', png: 'image/png', jpeg: 'image/jpeg' };
 
+export type PostKind = 'film' | 'drawing' | 'comic';
 export interface Meta {
   id: string;
+  /** posts from before there were drawings and comics are films */
+  kind?: PostKind;
   title: string;
   author: string;
   created: number;
   w: number;
   h: number;
+  /** a film's length; 0 for pictures */
   duration: number;
   sound: boolean;
-  video: VideoKind;
+  /** a film's */
+  video?: VideoKind;
+  /** a film's cover, or the kind of picture a drawing's or comic's pages are */
   poster: PosterKind;
+  /** how many pages a drawing or comic has */
+  pages?: number;
   up: number;
   down: number;
   hidden: boolean;
@@ -64,7 +77,7 @@ export interface Meta {
 }
 /** a post as the feed shows it */
 export interface Shown {
-  id: string; title: string; author: string; created: number; w: number; h: number; duration: number; sound: boolean;
+  id: string; kind: PostKind; pages: number; title: string; author: string; created: number; w: number; h: number; duration: number; sound: boolean;
   up: number; down: number;
   /** the asking browser's own vote */
   mine: 1 | -1 | 0;
@@ -212,7 +225,8 @@ export class Feed {
     };
   }
 
-  /** a packed post (src/core/pack.ts): { title, author, w, h, duration, sound, video, poster } */
+  /** a packed post (src/core/pack.ts): a film is { title, author, w, h, duration, sound, video, poster };
+   *  a drawing or comic is { kind, title, author, w, h, pages: [picture, …] } */
   async create(body: Uint8Array, ip: string): Promise<{ id: string; key: string }> {
     if (body.length < 4) throw new FeedError(400, 'That post was empty.');
     const head = new DataView(body.buffer, body.byteOffset, 4).getUint32(0, true);
@@ -223,17 +237,39 @@ export class Feed {
     } catch {
       throw new FeedError(400, "That post couldn't be read.");
     }
-    if (!o || typeof o !== 'object' || !(o.video instanceof Uint8Array) || !(o.poster instanceof Uint8Array)) throw new FeedError(400, "That post couldn't be read.");
-    const video = o.video, poster = o.poster, vk = videoKind(video), pk = posterKind(poster);
-    if (!vk) throw new FeedError(415, 'Only MP4 or WebM video can be posted.');
-    if (!pk) throw new FeedError(415, 'The cover picture has to be WebP, PNG or JPEG.');
-    if (video.length > LIMITS.video) throw new FeedError(413, "That's too big to post. Keep it under 15 MB.");
-    if (poster.length > LIMITS.poster) throw new FeedError(413, 'The cover picture is too big.');
+    if (!o || typeof o !== 'object') throw new FeedError(400, "That post couldn't be read.");
     const size = (v: unknown) => (Number.isInteger(v) && (v as number) >= 16 && (v as number) <= 4096 ? (v as number) : 0);
-    const w = size(o.w), h = size(o.h), duration = Number(o.duration);
+    const w = size(o.w), h = size(o.h);
     if (!w || !h) throw new FeedError(400, "That post's size doesn't look right.");
-    if (!(duration > 0 && duration <= LIMITS.seconds)) throw new FeedError(400, `Posts can be up to ${LIMITS.seconds} seconds long.`);
-    const bytes = video.length + poster.length;
+    const files: [string, Uint8Array][] = [];
+    let kind: PostKind = 'film', pk: PosterKind, vk: VideoKind | undefined, duration = 0, pages: number | undefined;
+    if (Array.isArray(o.pages)) {
+      // a drawing (one page) or a comic (a few)
+      kind = o.kind === 'comic' ? 'comic' : 'drawing';
+      const ps = o.pages as unknown[];
+      if (!ps.length || ps.length > (kind === 'comic' ? LIMITS.pages : 1)) throw new FeedError(400, kind === 'comic' ? `A comic can have up to ${LIMITS.pages} pages.` : 'A drawing is one picture.');
+      if (!ps.every((p) => p instanceof Uint8Array)) throw new FeedError(400, "That post couldn't be read.");
+      const kinds = new Set((ps as Uint8Array[]).map(posterKind));
+      if (kinds.size !== 1 || kinds.has(null)) throw new FeedError(415, 'Pages have to be WebP, PNG or JPEG, all the same.');
+      pk = [...kinds][0]!;
+      if ((ps as Uint8Array[]).some((p) => p.length > LIMITS.picture)) throw new FeedError(413, `A page can be up to ${LIMITS.picture / MB} MB.`);
+      (ps as Uint8Array[]).forEach((p, i) => files.push([`page${i + 1}.${pk}`, p]));
+      pages = ps.length;
+    } else {
+      if (!(o.video instanceof Uint8Array) || !(o.poster instanceof Uint8Array)) throw new FeedError(400, "That post couldn't be read.");
+      const video = o.video, poster = o.poster, k = videoKind(video), p = posterKind(poster);
+      if (!k) throw new FeedError(415, 'Only MP4 or WebM video can be posted.');
+      if (!p) throw new FeedError(415, 'The cover picture has to be WebP, PNG or JPEG.');
+      if (video.length > LIMITS.video) throw new FeedError(413, "That's too big to post. Keep it under 15 MB.");
+      if (poster.length > LIMITS.poster) throw new FeedError(413, 'The cover picture is too big.');
+      duration = Number(o.duration);
+      if (!(duration > 0 && duration <= LIMITS.seconds)) throw new FeedError(400, `Posts can be up to ${LIMITS.seconds} seconds long.`);
+      vk = k;
+      pk = p;
+      files.push([`video.${k}`, video], [`poster.${p}`, poster]);
+    }
+    const bytes = files.reduce((n, [, b]) => n + b.length, 0);
+    if (pages && bytes > LIMITS.video) throw new FeedError(413, "That's too big to post. Keep it under 15 MB.");
     if (this.bytes + bytes > this.maxBytes) throw new FeedError(507, 'The showcase is full for now.');
     if (!this.limits.post.hit(ip)) throw new FeedError(429, "You've posted a lot this hour. Try again later.");
 
@@ -241,15 +277,14 @@ export class Feed {
     do id = randomId(); while (this.posts.has(id));
     const key = randomBytes(18).toString('base64url');
     const meta: Meta = {
-      id, title: clean(o.title, LIMITS.title) || 'Untitled', author: clean(o.author, LIMITS.author), created: this.now(),
-      w, h, duration: Math.round(duration * 100) / 100, sound: o.sound === true, video: vk, poster: pk, up: 0, down: 0, hidden: false, bytes, key: sha(key),
+      id, kind, title: clean(o.title, LIMITS.title) || 'Untitled', author: clean(o.author, LIMITS.author), created: this.now(),
+      w, h, duration: Math.round(duration * 100) / 100, sound: kind === 'film' && o.sound === true, video: vk, poster: pk, pages, up: 0, down: 0, hidden: false, bytes, key: sha(key),
     };
     const tmp = join(this.dir, `.${id}.new`), at = join(this.dir, id);
     this.bytes += bytes; // held before the first await, so two at once can't both squeeze past the cap
     try {
       await mkdir(tmp, { recursive: true });
-      await writeFile(join(tmp, `video.${vk}`), video);
-      await writeFile(join(tmp, `poster.${pk}`), poster);
+      for (const [name, b] of files) await writeFile(join(tmp, name), b);
       await writeFile(join(tmp, 'votes.json'), '{}');
       await writeFile(join(tmp, 'reports.json'), '{}');
       await writeFile(join(tmp, 'meta.json'), JSON.stringify(meta));
@@ -265,7 +300,10 @@ export class Feed {
 
   private shown(p: Post, client: string): Shown {
     const m = p.meta;
-    return { id: m.id, title: m.title, author: m.author, created: m.created, w: m.w, h: m.h, duration: m.duration, sound: m.sound, up: m.up, down: m.down, mine: p.votes.get(client) ?? 0 };
+    return {
+      id: m.id, kind: m.kind ?? 'film', pages: m.pages ?? 0, title: m.title, author: m.author, created: m.created, w: m.w, h: m.h,
+      duration: m.duration, sound: m.sound, up: m.up, down: m.down, mine: p.votes.get(client) ?? 0,
+    };
   }
   private visible(id: string): Post | null {
     const p = ID.test(id) ? this.posts.get(id) : undefined;
@@ -342,11 +380,18 @@ export class Feed {
     await rm(join(this.dir, id), { recursive: true, force: true });
   }
 
-  /** where a post's video or poster is, for serving */
-  file(id: string, which: 'video' | 'poster'): { path: string; type: string } | null {
+  /** where a post's video, poster or page (counted from 1) is, for serving. A drawing's or comic's
+   *  poster is its first page */
+  file(id: string, which: 'video' | 'poster' | 'page', page = 1): { path: string; type: string } | null {
     const p = this.visible(id);
     if (!p) return null;
-    const kind = p.meta[which];
+    const m = p.meta, pk = m.poster;
+    if (m.pages) {
+      if (which === 'video' || !Number.isInteger(page) || page < 1 || page > m.pages) return null;
+      return { path: join(this.dir, id, `page${which === 'poster' ? 1 : page}.${pk}`), type: TYPES[pk] };
+    }
+    if (which === 'page') return null;
+    const kind = which === 'video' ? m.video! : pk;
     return { path: join(this.dir, id, `${which}.${kind}`), type: TYPES[kind] };
   }
 
@@ -539,6 +584,11 @@ export async function serveFeed(feed: Feed, req: IncomingMessage, res: ServerRes
         json(res, 200, feed.report(id, String(o.client ?? ''), o.why, ip));
         return true;
       }
+    }
+    if (parts.length === 3 && what === 'page' && /^\d{1,2}$/.test(parts[2]) && (method === 'GET' || method === 'HEAD')) {
+      const n = Number(parts[2]), f = feed.file(id, 'page', n);
+      f ? sendFile(req, res, f, `"${id}-page${n}"`) : json(res, 404, { error: 'Not here' });
+      return true;
     }
     json(res, parts.length > 2 ? 404 : 405, { error: 'Not here' });
   } catch (e) {

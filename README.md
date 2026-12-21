@@ -1,6 +1,6 @@
 # inkspire
 
-A small animation studio that runs in the browser and tries to feel like paper. Draw with a pen tablet, a finger or a mouse, flip through your pages, put sound under them, and send the film out as a video. If you want company, open a room and draw in the same film together.
+A small animation studio that runs in the browser and tries to feel like paper. Draw with a pen tablet, a finger or a mouse, flip through your pages, put sound under them, and send the film out as a video. Or leave it still: one drawing, or a comic of panelled pages with words in balloons. If you want company, open a room and draw in the same film together.
 
 ```
 npm install
@@ -37,6 +37,15 @@ On a touch screen two fingers pan, zoom and turn. A two-finger tap undoes and a 
 *Together* opens a room and gives you its link: everyone who opens it draws in the same film, and sees where the others' pens are. *Notes* (or `/`) passes short written notes around the room, and *Mic* lets you talk; the browser asks for the microphone only when you press it.
 
 Drop sound, pictures or an image sequence anywhere on the window. Films save themselves in the browser. *Film file (.ink)* in the export panel makes a copy you can keep or pass on.
+
+### Drawings and comics
+
+*Shelf → Start a new* makes a film, a drawing or a comic, and *Settings → This film* can turn one into another.
+
+- A **drawing** is one page, with layers but no frames, and exports as a PNG, JPEG or WebP at a quarter of its size up to twice it, with or without its paper.
+- A **comic** is pages, each its own drawing on every layer. `W` (or *New page*) starts the next page, `Shift+W` a copy of this one, and `A` `D` turn them. *Panels*, beside the page count, lays panels out on the page from fourteen layouts, on this page or every page, and sets the gutter, margin, border, corners and colours. Strokes stay inside the panel you start them in; start one in a gutter to draw across panels, or turn this off under *Panels*.
+- **Lettering** in a comic goes on its own Words layer, above the panels, so it can sit across a border. *Balloon* in the lettering strip puts the words in a speech, thought, shout or whisper balloon, or a caption box, with its tail pointing any of eight ways.
+- A comic exports as a picture of each page (in a zip), one long strip of every page one under another, or a PDF.
 
 ## Putting it on the web
 
@@ -84,7 +93,7 @@ There are no accounts. Anyone with a room's link can draw in it.
 
 ## Showcase
 
-*Showcase*, along the top, is a feed of films people have posted: each plays, without sound until asked, while it's on screen, and each browser can like or dislike it. *Export → Post to the showcase* draws the film out as a short video (up to 20 seconds, 720 px on its longest side, MP4 or WebM where the browser can't make MP4) and posts it with a title and your name. A link to one post is the app's address with `?post=` and the post's id; *Link* under each post copies it.
+*Showcase*, along the top, is a feed of what people have posted: films play, without sound until asked, while they're on screen, a comic's pages turn sideways, and each browser can like or dislike a post. *Export → Post to the showcase* draws a film out as a short video (up to 20 seconds, 720 px on its longest side, MP4 or WebM where the browser can't make MP4), a drawing as a picture and a comic as its pages (up to 24, 1600 px on the longest side, WebP or JPEG), and posts it with a title and your name. A link to one post is the app's address with `?post=` and the post's id; *Link* under each post copies it.
 
 The showcase lives on the inkspire server, next to the rooms, one folder per post. The browser that posted something keeps the key that takes it down, and *Take down* shows only there. Anyone can report a post; once three different people have, it's out of the feed. Posting, voting and reporting are limited per address, a post can be up to 15 MB, and the whole showcase up to `FEED_MAX_MB`. With `ADMIN_TOKEN` set, any post can be taken down from anywhere:
 
@@ -96,8 +105,8 @@ curl -X DELETE -H "x-admin: $ADMIN_TOKEN" https://your.host.name/api/feed/<id>
 
 - **`engine/`** is the paint engine: AssemblyScript compiled to a 32 KB WebAssembly module with SIMD. Brushes, paper grain, smudging, fill, selection and transforms all happen here, on 64 × 64 tiles. It's deterministic, so a stroke replayed on another machine gives the same pixels.
 - **`src/gpu/`** puts the tiles on screen with WebGL2: layers, blending, onion skin and effects. It only redraws when something has changed.
-- **`src/core/`** is the film itself. Documents are never modified, only replaced, so undo is a pointer swap, and saving and syncing find out what changed by comparing references. `camera.ts` is the camera: keys, the curves between them, shake, and the sums that take its frame to the page.
+- **`src/core/`** is the film itself. Documents are never modified, only replaced, so undo is a pointer swap, and saving and syncing find out what changed by comparing references. `camera.ts` is the camera: keys, the curves between them, shake, and the sums that take its frame to the page. A comic is the same document with a page to a frame; `panels.ts` lays the panels out, and `src/comic.ts` draws them and keeps strokes inside them.
 - **`src/net/`, `server/`** are rooms. Edits travel as patches of the pixels that changed, so two people drawing over each other both keep their lines.
 - **`src/ui/`** is the interface, in Preact. The tools on the desk are small height maps, shaded and inked in code (`objects.ts`), the desk and its light are a shader (`src/gpu/table.ts`), which way the light falls at each hour is `src/sun.ts`, and the typeface is drawn by `scripts/lettering.py`, which only has to run again if you change a letter.
 
-`npm test` covers the engine, the film format, merging, the room server and the showcase.
+`npm test` covers the engine, the film format, comics, merging, the room server and the showcase.

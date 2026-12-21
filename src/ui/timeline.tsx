@@ -10,7 +10,9 @@ import {
 } from '../film.ts';
 import { bring } from '../io/import.ts';
 import { people } from '../net/room.ts';
-import { clipFrames, commit, doc, frame, layer, layerId, length, onion, panel, playing, prefs, range, restore, setPref, stock, through, toggle, tool } from '../state.ts';
+import { clipFrames, commit, doc, frame, kind, layer, layerId, length, onion, panel, playing, prefs, range, restore, setPref, stock, through, toggle, tool } from '../state.ts';
+import { dropPage, shiftPage } from '../comic.ts';
+import { PanelsPop } from './comicpanels.tsx';
 import { keysOf } from '../core/camera.ts';
 import { retimeKey } from '../film.ts';
 import { clockHour, dim, isNight, sunSide } from '../view.ts';
@@ -56,7 +58,45 @@ export function Timeline() {
 
 function Transport() {
   const f = frame.value, n = length.value, d = doc.value, r = range.value;
-  const many = r && r.to > r.from;
+  const many = r && r.to > r.from, k = kind.value;
+  if (k === 'drawing') return (
+    <div class="transport">
+      <div class="group">
+        <button type="button" class="count" data-tip="Name and page" onClick={() => toggle('film')}><b>Drawing</b><span class="secs">{d.w} × {d.h}</span></button>
+      </div>
+      <span class="steps low"><Act id="undo">Undo</Act><Act id="redo">Redo</Act></span>
+      <div class="group end">
+        <span class="gap" />
+        <Btn n={p().timeline ? 'fold' : 'unfold'} tip={p().timeline ? 'Put the layers away' : 'Lay the layers out'} onClick={() => setPref({ timeline: !p().timeline })} />
+      </div>
+    </div>
+  );
+  if (k === 'comic') return (
+    <div class="transport">
+      <div class="group">
+        <button type="button" class="count" data-tip="Page, and how many there are" onClick={() => toggle('film')}>
+          <span>Page</span><b>{f + 1}</b><span>/ {n}</span>
+        </button>
+      </div>
+      <span class="steps low"><Act id="undo">Undo</Act><Act id="redo">Redo</Act></span>
+      <div class="group mid">
+        <Act id="new">New page</Act>
+        <Act id="dup">Copy page</Act>
+        <span class="stepper" role="group" aria-label="Move this page">
+          <Btn n="minus" tip="Move this page earlier" off={f === 0} onClick={() => shiftPage(-1)} />
+          <span data-tip="Move this page">Move</span>
+          <Btn n="plus" tip="Move this page later" off={f >= n - 1} onClick={() => shiftPage(1)} />
+        </span>
+        <Btn tip="Take this page out" k="Shift+Delete" off={n <= 1} onClick={dropPage}>Remove</Btn>
+      </div>
+      <div class="group end">
+        <Btn tip="Panel layouts, gutters and borders" pop="panels">Panels</Btn>
+        <span class="gap" />
+        <Btn n={p().timeline ? 'fold' : 'unfold'} tip={p().timeline ? 'Put the pages away' : 'Lay the pages out'} onClick={() => setPref({ timeline: !p().timeline })} />
+      </div>
+      <PanelsPop />
+    </div>
+  );
   return (
     <div class="transport">
       <div class="group">
