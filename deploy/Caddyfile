@@ -1,0 +1,5 @@
+# https for DOMAIN, passed through to inkspire. Websockets (the rooms) go through as they are.
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy inkspire:3000
+}

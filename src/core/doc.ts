@@ -1,0 +1,327 @@
+// The document. It is immutable: every edit makes a new Doc that shares everything it didn't
+// touch. Undo is "go back to the old object", duplicating a frame copies a map of references,
+// and autosave / multiplayer / the GPU cache all find out what changed by comparing pointers.
+
+import type { CamKey } from './camera.ts';
+
+/** one encoded 64×64 tile — see engine/codec.ts */
+export type Tile = Uint8Array;
+export type Tiles = ReadonlyMap<number, Tile>;
+
+/** a drawing: one sheet of paper */
+export interface Cel {
+  readonly id: string;
+  readonly tiles: Tiles;
+}
+
+/** a drawing's place on the timesheet. cel === null is a blank; hold is in frames */
+export interface Block {
+  readonly id: string;
+  readonly cel: string | null;
+  readonly hold: number;
+}
+
+export type FxType =
+  | 'blur' | 'motion' | 'glow' | 'outline' | 'colour' | 'split' | 'boil' | 'tone' | 'pixel' | 'grain' | 'vignette';
+
+export interface Fx {
+  readonly id: string;
+  readonly type: FxType;
+  readonly on: boolean;
+  readonly p: Readonly<Record<string, number>>;
+}
+
+export const BLENDS = [
+  'normal', 'multiply', 'screen', 'overlay', 'add', 'darken', 'lighten',
+  'colour dodge', 'colour burn', 'soft light', 'hard light', 'difference',
+] as const;
+export type Blend = (typeof BLENDS)[number];
+
+export interface Layer {
+  readonly id: string;
+  readonly name: string;
+  readonly visible: boolean;
+  readonly locked: boolean;
+  readonly opacity: number;
+  readonly blend: Blend;
+  /** only show where the layer below has paint */
+  readonly clip: boolean;
+  /** paint only where there is already paint */
+  readonly alphaLock: boolean;
+  readonly fx: readonly Fx[];
+  readonly track: readonly Block[];
+}
+
+export interface AudioClip {
+  readonly id: string;
+  readonly name: string;
+  /** key of the original file bytes */
+  readonly asset: string;
+  /** seconds */
+  readonly start: number;
+  readonly trim: number;
+  readonly dur: number;
+  readonly gain: number;
+  readonly muted: boolean;
+}
+
+export interface Paper {
+  readonly colour: string;
+  /** 0..1 visible tooth */
+  readonly grain: number;
+}
+
+export interface Doc {
+  readonly id: string;
+  readonly name: string;
+  readonly w: number;
+  readonly h: number;
+  readonly fps: number;
+  readonly paper: Paper;
+  readonly fx: readonly Fx[];
+  /** bottom → top */
+  readonly layers: readonly Layer[];
+  readonly cels: ReadonlyMap<string, Cel>;
+  readonly audio: readonly AudioClip[];
+  /** where the camera is, key by key (core/camera.ts). Films from before there was a camera have none */
+  readonly camera?: readonly CamKey[];
+}
+
+export const NO_TILES: Tiles = new Map();
+
+const ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyz';
+export function uid(n = 10): string {
+  const b = crypto.getRandomValues(new Uint8Array(n));
+  let s = '';
+  for (const v of b) s += ALPHABET[v % 36];
+  return s;
+}
+
+/** stable small hash, used to give every drawing its own offset into the paper grain */
+export function hashOf(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+
+// ── building ────────────────────────────────────────────────────────────────────────────────
+
+export function newLayer(name: string, props: Partial<Layer> = {}): Layer {
+  return {
+    id: uid(), name, visible: true, locked: false, opacity: 1, blend: 'normal', clip: false,
+    alphaLock: false, fx: [], track: [{ id: uid(), cel: null, hold: 1 }], ...props,
+  };
+}
+
+export function newDoc(o: { name?: string; w?: number; h?: number; fps?: number; paper?: Paper } = {}): Doc {
+  return {
+    id: uid(), name: o.name ?? 'Untitled', w: o.w ?? 1920, h: o.h ?? 1080, fps: o.fps ?? 12,
+    paper: o.paper ?? { colour: '#ffffff', grain: 0.5 }, fx: [],
+    layers: [newLayer('Colour'), newLayer('Line')],
+    cels: new Map(), audio: [],
+  };
+}
+
+// ── reading ─────────────────────────────────────────────────────────────────────────────────
+
+export function trackLength(l: Layer): number {
+  let n = 0;
+  for (const b of l.track) n += b.hold;
+  return n;
+}
+
+/** film length in frames: the longest layer, stretched to cover nothing else */
+export function docLength(d: Doc): number {
+  let n = 1;
+  for (const l of d.layers) n = Math.max(n, trackLength(l));
+  return n;
+}
+
+export interface Spot {
+  /** index into layer.track, −1 when the layer is empty */
+  i: number;
+  block: Block | null;
+  /** first frame of the block */
+  start: number;
+}
+
+/** the block showing at a frame. A layer's last block holds to the end of the film. */
+export function blockAt(l: Layer, frame: number): Spot {
+  let start = 0;
+  const n = l.track.length;
+  for (let i = 0; i < n; i++) {
+    const b = l.track[i];
+    if (frame < start + b.hold || i === n - 1) return { i, block: b, start };
+    start += b.hold;
+  }
+  return { i: -1, block: null, start: 0 };
+}
+
+export function blockStart(l: Layer, index: number): number {
+  let s = 0;
+  for (let i = 0; i < index; i++) s += l.track[i].hold;
+  return s;
+}
+
+export function celAt(d: Doc, l: Layer, frame: number): Cel | null {
+  const b = blockAt(l, frame).block;
+  return b?.cel ? (d.cels.get(b.cel) ?? null) : null;
+}
+
+export function layerById(d: Doc, id: string): Layer | undefined {
+  return d.layers.find((l) => l.id === id);
+}
+
+export function hexToRgb(h: string): [number, number, number] {
+  const n = parseInt(h.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+export function rgbToHex(r: number, g: number, b: number): string {
+  const c = (v: number) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0');
+  return '#' + c(r) + c(g) + c(b);
+}
+
+// ── editing ─────────────────────────────────────────────────────────────────────────────────
+
+export function patchLayer(d: Doc, id: string, p: Partial<Layer>): Doc {
+  return { ...d, layers: d.layers.map((l) => (l.id === id ? { ...l, ...p } : l)) };
+}
+
+export function setCel(d: Doc, cel: Cel): Doc {
+  const cels = new Map(d.cels);
+  cels.set(cel.id, cel);
+  return { ...d, cels };
+}
+
+/** drops drawings no block refers to any more */
+export function prune(d: Doc): Doc {
+  const used = new Set<string>();
+  for (const l of d.layers) for (const b of l.track) if (b.cel) used.add(b.cel);
+  let cels: Map<string, Cel> | null = null;
+  for (const id of d.cels.keys()) {
+    if (used.has(id)) continue;
+    cels ??= new Map(d.cels);
+    cels.delete(id);
+  }
+  return cels ? { ...d, cels } : d;
+}
+
+/** merges tile edits into a cel (null removes a tile); creates it if needed */
+export function editTiles(d: Doc, celId: string, edits: ReadonlyMap<number, Tile | null>): Doc {
+  const tiles = new Map(d.cels.get(celId)?.tiles ?? NO_TILES);
+  for (const [i, t] of edits) t ? tiles.set(i, t) : tiles.delete(i);
+  return setCel(d, { id: celId, tiles });
+}
+
+/** a fresh sheet with the same picture on it (tiles are shared, so this is nearly free) */
+export function copyCel(d: Doc, celId: string | null): [Doc, string | null] {
+  const c = celId && d.cels.get(celId);
+  if (!c) return [d, null];
+  const id = uid();
+  return [setCel(d, { id, tiles: c.tiles }), id];
+}
+
+export function setTrack(d: Doc, layerId: string, track: readonly Block[]): Doc {
+  return patchLayer(d, layerId, { track: track.length ? track : [{ id: uid(), cel: null, hold: 1 }] });
+}
+
+/** insert blocks after whatever is showing at `frame` */
+export function insertAfter(d: Doc, layerId: string, frame: number, blocks: readonly Block[]): Doc {
+  const l = layerById(d, layerId);
+  if (!l) return d;
+  const { i } = blockAt(l, frame);
+  return setTrack(d, layerId, [...l.track.slice(0, i + 1), ...blocks, ...l.track.slice(i + 1)]);
+}
+
+export function setHold(d: Doc, layerId: string, blockId: string, hold: number): Doc {
+  const l = layerById(d, layerId);
+  if (!l) return d;
+  return setTrack(d, layerId, l.track.map((b) => (b.id === blockId ? { ...b, hold: Math.max(1, Math.round(hold)) } : b)));
+}
+
+/** a rectangle on the timesheet: some layers × an inclusive run of frames */
+export interface Range {
+  readonly layers: readonly string[];
+  readonly from: number;
+  readonly to: number;
+}
+
+/** per layer, the indices of the blocks a range touches */
+export function blocksIn(d: Doc, r: Range): { layer: Layer; first: number; last: number }[] {
+  const out: { layer: Layer; first: number; last: number }[] = [];
+  for (const l of d.layers) {
+    if (!r.layers.includes(l.id)) continue;
+    let s = 0, first = -1, last = -1;
+    l.track.forEach((b, i) => {
+      if (s <= r.to && s + b.hold - 1 >= r.from) {
+        if (first < 0) first = i;
+        last = i;
+      }
+      s += b.hold;
+    });
+    if (first >= 0) out.push({ layer: l, first, last });
+  }
+  return out;
+}
+
+export function deleteRange(d: Doc, r: Range): Doc {
+  for (const { layer, first, last } of blocksIn(d, r))
+    d = setTrack(d, layer.id, [...layer.track.slice(0, first), ...layer.track.slice(last + 1)]);
+  return prune(d);
+}
+
+export function mapRange(d: Doc, r: Range, f: (blocks: readonly Block[]) => readonly Block[]): Doc {
+  for (const { layer, first, last } of blocksIn(d, r))
+    d = setTrack(d, layer.id, [...layer.track.slice(0, first), ...f(layer.track.slice(first, last + 1)), ...layer.track.slice(last + 1)]);
+  return d;
+}
+
+/** frames lifted off the timesheet. Holds its own cels so it outlives the originals. */
+export interface FrameClip {
+  readonly rows: readonly { blocks: readonly { tiles: Tiles | null; hold: number }[] }[];
+}
+
+export function copyRange(d: Doc, r: Range): FrameClip {
+  return {
+    rows: blocksIn(d, r).map(({ layer, first, last }) => ({
+      blocks: layer.track.slice(first, last + 1).map((b) => ({ tiles: b.cel ? (d.cels.get(b.cel)?.tiles ?? null) : null, hold: b.hold })),
+    })),
+  };
+}
+
+/** paste after the current frame, starting at `layerId` and going up. Returns the pasted length. */
+export function pasteFrames(d: Doc, clip: FrameClip, layerId: string, frame: number): [Doc, number] {
+  const at = d.layers.findIndex((l) => l.id === layerId);
+  let len = 0;
+  clip.rows.forEach((row, k) => {
+    const layer = d.layers[Math.min(d.layers.length - 1, at + k)];
+    if (!layer || (k > 0 && at + k >= d.layers.length)) return;
+    const blocks = row.blocks.map((b): Block => {
+      if (!b.tiles) return { id: uid(), cel: null, hold: b.hold };
+      const id = uid();
+      d = setCel(d, { id, tiles: b.tiles });
+      return { id: uid(), cel: id, hold: b.hold };
+    });
+    d = insertAfter(d, layer.id, frame, blocks);
+    len = Math.max(len, blocks.reduce((n, b) => n + b.hold, 0));
+  });
+  return [d, len];
+}
+
+export function duplicateLayer(d: Doc, id: string): [Doc, string] {
+  const i = d.layers.findIndex((l) => l.id === id);
+  const src = d.layers[i];
+  const map = new Map<string, string | null>();
+  for (const b of src.track) {
+    if (!b.cel || map.has(b.cel)) continue;
+    const [nd, nid] = copyCel(d, b.cel);
+    d = nd;
+    map.set(b.cel, nid);
+  }
+  const copy: Layer = {
+    ...src, id: uid(), name: src.name + ' copy',
+    fx: src.fx.map((f) => ({ ...f, id: uid() })),
+    track: src.track.map((b) => ({ id: uid(), cel: b.cel ? map.get(b.cel)! : null, hold: b.hold })),
+  };
+  return [{ ...d, layers: [...d.layers.slice(0, i + 1), copy, ...d.layers.slice(i + 1)] }, copy.id];
+}

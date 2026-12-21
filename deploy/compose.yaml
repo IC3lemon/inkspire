@@ -1,0 +1,42 @@
+# inkspire and its room server on your own machine, behind Caddy for https.
+#
+#   cd deploy
+#   echo "DOMAIN=your.host.name" > .env
+#   docker compose up -d --build
+#
+# The machine must be reachable on ports 80 and 443 at DOMAIN; Caddy fetches and renews the
+# certificate by itself. Rooms are kept in the `rooms` volume and survive rebuilds.
+services:
+  inkspire:
+    build: ..
+    restart: unless-stopped
+    environment:
+      ROOM_DAYS: ${ROOM_DAYS:-60}
+    volumes:
+      - rooms:/data
+    expose:
+      - "3000"
+    logging:
+      options: { max-size: 10m, max-file: "3" }
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [inkspire]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?put DOMAIN=your.host.name in deploy/.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    logging:
+      options: { max-size: 10m, max-file: "3" }
+
+volumes:
+  rooms:
+  caddy-data:
+  caddy-config:

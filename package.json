@@ -1,49 +1,38 @@
 {
   "name": "inkspire",
-  "version": "1.0.0",
-  "main": "index.js",
+  "version": "2.0.0",
+  "private": true,
+  "description": "A small, fast, paper-feeling animation studio for the web.",
+  "type": "module",
+  "license": "ISC",
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "start": "npm run install-missing-dependencies && npm run build && node server/server.js",
-    "dev": "concurrently \"webpack --config webpack.config.js --watch\" \"node server/server.js\"",
-    "install-missing-dependencies": "npm i",
-    "build": "webpack --config webpack.config.js",
-    "serve": "live-server --cors --host=0.0.0.0"
+    "engine": "asc engine/index.ts --target release",
+    "dev": "npm run engine && vite",
+    "build": "npm run engine && tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "start": "node server/index.ts",
+    "test": "npm run engine && node --test test/*.test.ts",
+    "check": "tsc --noEmit"
   },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/IC3lemon/inkspire.git"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "bugs": {
-    "url": "https://github.com/IC3lemon/inkspire/issues"
-  },
-  "homepage": "https://github.com/IC3lemon/inkspire#readme",
-  "description": "",
   "dependencies": {
-    "@types/node": "^24.0.4",
-    "@webgpu/types": "^0.1.61",
-    "express": "^4.18.2",
+    "@preact/signals": "^2.12.0",
     "gifenc": "^1.0.3",
-    "gl-matrix": "^3.4.3",
-    "http-server": "^14.1.1",
-    "jquery": "^3.7.1",
-    "jszip": "^3.10.1",
-    "mp4-muxer": "^5.2.2",
-    "socket.io": "^4.7.2",
-    "socket.io-client": "^4.7.2",
-    "ts-loader": "^9.5.2",
-    "ts-shader-loader": "^2.0.2",
-    "typescript": "^5.8.3",
-    "webm-muxer": "^5.1.4",
-    "webpack": "^5.99.9",
-    "webpack-cli": "^6.0.1"
+    "mediabunny": "^1.66.8",
+    "preact": "^11.3.0",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
-    "@types/jquery": "^3.5.32",
-    "concurrently": "^8.2.2",
-    "live-server": "^1.2.2"
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "assemblyscript": "^0.28.21",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4"
   }
 }

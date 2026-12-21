@@ -1,0 +1,11 @@
+{
+  "name": "inkspire",
+  "short_name": "inkspire",
+  "description": "A small, fast animation studio that feels like paper.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#d7dce1",
+  "theme_color": "#d7dce1",
+  "icons": [{ "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }],
+  "file_handlers": [{ "action": "./", "accept": { "application/x-inkspire": [".ink"] } }]
+}
