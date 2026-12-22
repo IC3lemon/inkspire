@@ -121,7 +121,9 @@ function Fader({ label, v, min, max, log, taper, def, set, show }: { label: stri
 
 // ── brush library
 
-interface Dial { label: string; min: number; max: number; step?: number; show?: (v: number) => string; get: (p: BrushParams) => number; put: (v: number) => Partial<BrushParams>; when?: (b: Brush) => boolean }
+interface Dial {
+  label: string; min: number; max: number; step?: number; show?: (v: number) => string; get: (p: BrushParams) => number; put: (v: number) => Partial<BrushParams>; when?: (b: Brush) => boolean;
+}
 const simple = (key: keyof BrushParams, label: string, min: number, max: number, o: Partial<Dial> = {}): Dial =>
   ({ label, min, max, get: (p) => p[key], put: (v) => ({ [key]: v }), show: max <= 1 ? pct : undefined, ...o });
 const stamped = (b: Brush) => b.params.mode !== MODE.ink && b.params.mode !== MODE.pixel;
@@ -168,6 +170,7 @@ function BrushPanel() {
       <Slider label="Size" v={brushParams(b).size} min={b.id === 'pixel' ? 1 : 0.5} max={b.max} log def={b.size} show={(v) => (v < 10 ? v.toFixed(1) : String(Math.round(v)))} set={(v) => tweak(b, { size: v < 10 ? Math.round(v * 10) / 10 : Math.round(v) })} />
       <Slider label="Opacity" v={brushParams(b).opacity} min={0.02} max={1} show={pct} def={b.params.opacity} set={(v) => tweak(b, { opacity: v })} />
       <Slider label="Steady hand" v={prefs.value.steady} min={0} max={1} show={pct} def={0.18} set={(v) => setPref({ steady: v })} />
+      <Check label="Pen pressure" hint={prefs.value.pressureOn ? 'Pressing a tablet pen harder draws wider and darker' : 'Off: a tablet pen draws evenly, at full size'} v={prefs.value.pressureOn} set={(v) => setPref({ pressureOn: v })} />
       <Dials list={DIALS} b={b} />
       {more && <Dials list={MORE} b={b} />}
       <footer>

@@ -79,7 +79,8 @@ function strokeDrag(e0: PointerEvent): Drag | null {
     const list = e.getCoalescedEvents?.() ?? [];
     for (const c of list.length ? list : [e]) {
       const [x, y] = toPage(c.clientX, c.clientY);
-      const raw = mouse ? mouse.at(x, y, c.timeStamp, view.peek().zoom) : c.pressure;
+      // a pen with its pressure turned off draws as if pressed firmly all the way
+      const raw = mouse ? mouse.at(x, y, c.timeStamp, view.peek().zoom) : p0.pressureOn ? c.pressure : 1;
       tow.push({ x, y, p: Math.pow(Math.max(0.001, raw), p0.pressure), ...tiltOf(c), t: c.timeStamp });
     }
   };

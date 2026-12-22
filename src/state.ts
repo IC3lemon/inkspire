@@ -106,6 +106,9 @@ export const prefs = kept('prefs', {
   steady: 0.18,
   /** <1 = soft touch goes further, >1 = needs a firmer hand */
   pressure: 1,
+  /** off, a pen tablet's pressure is left out and its lines come out even. A mouse or finger keeps the
+   *  pressure it's given from its speed */
+  pressureOn: true,
   sound: false,
   guides: false,
   fingerDraws: true,
@@ -122,7 +125,7 @@ export const prefs = kept('prefs', {
   panelClip: true,
 });
 /** the settings a person chooses, as opposed to what the app remembers for them */
-export const SETTINGS = ['theme', 'steady', 'pressure', 'sound', 'guides', 'fingerDraws', 'lowLatency', 'loop', 'dock'] as const;
+export const SETTINGS = ['theme', 'steady', 'pressure', 'pressureOn', 'sound', 'guides', 'fingerDraws', 'lowLatency', 'loop', 'dock'] as const;
 export const setPref = (p: Partial<(typeof prefs)['value']>): void => { prefs.value = { ...prefs.peek(), ...p }; };
 
 /** all chrome hidden */
