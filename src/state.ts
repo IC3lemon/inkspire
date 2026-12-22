@@ -106,8 +106,8 @@ export const prefs = kept('prefs', {
   steady: 0.18,
   /** <1 = soft touch goes further, >1 = needs a firmer hand */
   pressure: 1,
-  /** off, a pen tablet's pressure is left out and its lines come out even. A mouse or finger keeps the
-   *  pressure it's given from its speed */
+  /** off, a pen tablet's pressure is left out and it draws the way a mouse does, its lines swelling
+   *  and thinning with its speed */
   pressureOn: true,
   sound: false,
   guides: false,

@@ -201,7 +201,7 @@ export function SettingsPop() {
       {tab === 'feel' ? <>
         <h3>Pen</h3>
         <Slider label="Steady hand" v={p.steady} min={0} max={1} show={pct} def={0.18} set={(v) => setPref({ steady: v })} />
-        <Check label="Pen pressure" hint={p.pressureOn ? undefined : 'Off: a tablet pen draws evenly, at full size'} v={p.pressureOn} set={(v) => setPref({ pressureOn: v })} />
+        <Check label="Pen pressure" hint={p.pressureOn ? undefined : 'Off: a tablet pen draws the way a mouse does'} v={p.pressureOn} set={(v) => setPref({ pressureOn: v })} />
         <Slider label="Pressure" v={-Math.log2(p.pressure)} min={-1.6} max={1.6} step={0.05} def={0} show={(v) => (Math.abs(v) < 0.08 ? 'Even' : v > 0 ? 'Softer' : 'Firmer')} set={(v) => setPref({ pressure: 2 ** -v })} />
         <Check label="Draw with a finger" hint="Off, or once a pen is seen, one finger moves the page" v={p.fingerDraws} set={(v) => setPref({ fingerDraws: v })} />
         <Check label="Pencil sound" v={p.sound} set={(v) => setPref({ sound: v })} />

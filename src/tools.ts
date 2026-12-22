@@ -53,7 +53,8 @@ export const busyHand = (): boolean => !!drag;
 function strokeDrag(e0: PointerEvent): Drag | null {
   if (!begin()) return null;
   clipToPanel(...toPage(e0.clientX, e0.clientY));
-  const style = strokeStyle(), p0 = prefs.peek(), mouse = e0.pointerType === 'pen' ? null : new MousePressure();
+  // a pen with its pressure turned off gets the same made-up pressure as a mouse
+  const style = strokeStyle(), p0 = prefs.peek(), mouse = e0.pointerType === 'pen' && p0.pressureOn ? null : new MousePressure();
   const pts: Sample[] = [];
   let stillSince = performance.now(), still: [number, number] = [e0.clientX, e0.clientY];
   let snap: ReturnType<typeof guessShape> = null;
@@ -79,8 +80,7 @@ function strokeDrag(e0: PointerEvent): Drag | null {
     const list = e.getCoalescedEvents?.() ?? [];
     for (const c of list.length ? list : [e]) {
       const [x, y] = toPage(c.clientX, c.clientY);
-      // a pen with its pressure turned off draws as if pressed firmly all the way
-      const raw = mouse ? mouse.at(x, y, c.timeStamp, view.peek().zoom) : p0.pressureOn ? c.pressure : 1;
+      const raw = mouse ? mouse.at(x, y, c.timeStamp, view.peek().zoom) : c.pressure;
       tow.push({ x, y, p: Math.pow(Math.max(0.001, raw), p0.pressure), ...tiltOf(c), t: c.timeStamp });
     }
   };

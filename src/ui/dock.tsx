@@ -170,7 +170,7 @@ function BrushPanel() {
       <Slider label="Size" v={brushParams(b).size} min={b.id === 'pixel' ? 1 : 0.5} max={b.max} log def={b.size} show={(v) => (v < 10 ? v.toFixed(1) : String(Math.round(v)))} set={(v) => tweak(b, { size: v < 10 ? Math.round(v * 10) / 10 : Math.round(v) })} />
       <Slider label="Opacity" v={brushParams(b).opacity} min={0.02} max={1} show={pct} def={b.params.opacity} set={(v) => tweak(b, { opacity: v })} />
       <Slider label="Steady hand" v={prefs.value.steady} min={0} max={1} show={pct} def={0.18} set={(v) => setPref({ steady: v })} />
-      <Check label="Pen pressure" hint={prefs.value.pressureOn ? 'Pressing a tablet pen harder draws wider and darker' : 'Off: a tablet pen draws evenly, at full size'} v={prefs.value.pressureOn} set={(v) => setPref({ pressureOn: v })} />
+      <Check label="Pen pressure" hint={prefs.value.pressureOn ? 'Pressing a tablet pen harder draws wider and darker' : 'Off: a tablet pen draws the way a mouse does'} v={prefs.value.pressureOn} set={(v) => setPref({ pressureOn: v })} />
       <Dials list={DIALS} b={b} />
       {more && <Dials list={MORE} b={b} />}
       <footer>
